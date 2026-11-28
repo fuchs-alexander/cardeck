@@ -1032,19 +1032,23 @@ class CarInputServiceImpl(
                     .setAudioSource(8) // MediaRecorder.AudioSource.REMOTE_SUBMIX
                     .setAudioFormat(format)
                     .setBufferSizeInBytes(maxOf(minBuffer * 4, 16_384))
-            // AudioRecord.Builder.setContext 是 hidden API（部分 ROM 可用）：带 shell
-            // AttributionSource 提升初始化成功率；失败无妨（uid 已是 2000）
-            runCatching {
-                android.media.AudioRecord
-                    .Builder::class.java
-                    .getMethod("setContext", Context::class.java)
-                    .invoke(builder, AttributionContext(shellContext))
-            }
             val created =
                 try {
+                    // Audio-only identity: root/root or shell/com.android.shell, explicit PID.
+                    // Keep the shared VDM/display AttributionContext unchanged. A failed context
+                    // must reach startSubmixAudio's cleanup + PlaybackCapture fallback.
+                    val audioContext = AudioAttributionContext(shellContext)
+                    fileLog(
+                        "SUBMIX: audio attribution uid=${android.os.Process.myUid()} " +
+                            "pid=${android.os.Process.myPid()} package=${audioContext.packageName} deviceId=0",
+                    )
+                    android.media.AudioRecord
+                        .Builder::class.java
+                        .getMethod("setContext", Context::class.java)
+                        .invoke(builder, audioContext)
                     builder.build()
                 } catch (t: Throwable) {
-                    throw java.io.IOException("submix AudioRecord build: ${t.message}")
+                    throw java.io.IOException("submix AudioRecord context/build: ${describeCause(t)}", t)
                 }
             if (created.state != android.media.AudioRecord.STATE_INITIALIZED) {
                 runCatching { created.release() }
