@@ -985,8 +985,9 @@ object SessionController {
                 appendLog("SCREEN: 虚拟屏在默认显示组 0（系统忽略 OWN_DISPLAY_GROUP）——强制无头模式：屏幕超时最大 + 面板断电")
             }
             if (plan.stayAwake) ScreenDimmer.ensureStayAwakeForSession(ctx)
-            if (plan.forced) {
-                // 无头：暗幕承载断电并吞掉面板触摸（防抽屉误触）；暗幕需悬浮窗权限
+            if (plan.headlessLock) {
+                // 无头（组 0，与「是否被强制」无关——用户两开关都开时 forced=false，2026-11-28 实测漏锁）：
+                // 暗幕承载断电并吞掉面板触摸（防抽屉误触）；暗幕需悬浮窗权限
                 if (!ScreenDimmer.isAttached() && android.provider.Settings.canDrawOverlays(ctx)) {
                     ScreenDimmer.attach(ctx)
                 }
