@@ -30,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * 主题预览图（无设备）：真实 activity_dock_sidebar + item_app_cell 布局，经与
+ * 主题预览图（无设备，800x480 / 900x540 / 1440x540 × 标准/BMW）：真实 activity_dock_sidebar + item_app_cell 布局，经与
  * DockActivity/GridActivity 相同的 ThemedViews 路径着色，叠在各自主题的壁纸画布上。
  * 几何按 VirtualLauncher.attach：densityDpi = 420×短边/540，dock = 48dp×scale，
  * dock 密度 = densityDpi×scale（scale = 主题默认栏宽，未保存宽度）。
@@ -65,6 +65,8 @@ class ThemePreviewTest {
         val gridCellW: Int,
         val gridCellH: Int,
         val gridIconPx: Int,
+        /** 桌面图标在视频流中的边长（应用屏超采样后缩回画布应用区）。 */
+        val gridIconStreamPx: Int,
     )
 
     private fun configContext(
@@ -241,6 +243,7 @@ class ThemePreviewTest {
                 gridCellW = cellW,
                 gridCellH = cellH,
                 gridIconPx = iconPx,
+                gridIconStreamPx = iconPx * contentPx / gridW,
             )
         return out to metrics
     }
@@ -264,6 +267,9 @@ class ThemePreviewTest {
             listOf(
                 Triple(800, 480, LauncherTheme.STANDARD),
                 Triple(800, 480, LauncherTheme.BMW_ID6),
+                // 900x540：照片估算的实际 CarPlay 区域（未实测），与 1440x540 同高
+                Triple(900, 540, LauncherTheme.STANDARD),
+                Triple(900, 540, LauncherTheme.BMW_ID6),
                 Triple(1440, 540, LauncherTheme.STANDARD),
                 Triple(1440, 540, LauncherTheme.BMW_ID6),
             )
