@@ -160,13 +160,13 @@ object LauncherTheme {
                 Shader.TileMode.CLAMP,
             )
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-        // 银色高光：白 ~7% alpha，半径 0.9×高，圆心在左上外侧——只留柔和余晖
+        // 银色高光：白 ~10% alpha，半径 0.9×高，圆心在左上外侧——只留柔和余晖
         paint.shader =
             RadialGradient(
                 w * 0.08f,
                 -h * 0.15f,
                 h * 0.9f,
-                intArrayOf(0x12FFFFFF, 0x06FFFFFF, 0x00FFFFFF),
+                intArrayOf(0x1AFFFFFF, 0x08FFFFFF, 0x00FFFFFF),
                 floatArrayOf(0f, 0.5f, 1f),
                 Shader.TileMode.CLAMP,
             )
