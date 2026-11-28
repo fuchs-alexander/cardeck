@@ -31,7 +31,11 @@ class WallpaperThemeTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
-        ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        ctx
+            .getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         File(ctx.filesDir, "wallpaper.jpg").delete()
     }
 

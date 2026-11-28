@@ -100,7 +100,10 @@ class ThemePreviewTest {
         w: Int,
         h: Int,
     ) {
-        view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+        )
         view.layout(0, 0, w, h)
     }
 
@@ -109,7 +112,11 @@ class ThemePreviewTest {
         height: Int,
         theme: String,
     ): Pair<Bitmap, Metrics> {
-        app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        app
+            .getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         LauncherTheme.set(app, theme)
         val palette = LauncherTheme.palette(theme)
 

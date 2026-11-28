@@ -27,7 +27,11 @@ class LauncherThemePrefsTest {
     @Before
     fun setUp() {
         ctx = ApplicationProvider.getApplicationContext()
-        ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        ctx
+            .getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
     }
 
     private fun prefs() = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
