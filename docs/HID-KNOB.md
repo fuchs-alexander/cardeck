@@ -33,9 +33,17 @@
 
 | 位置 | 语义 |
 |---|---|
-| 末字节 | **有符号**旋钮步进（正=顺时针 → DPAD_DOWN，负 → DPAD_UP，单帧最多 5 步） |
+| 末字节 | **有符号**旋钮步进（正=顺时针 → TAB，负 → Shift+TAB，单帧最多 5 步；见下） |
 | 前面的字节 | 按钮位图，**上升沿**触发：bit0=确认、1=上、2=下、3=左、4=右、5=返回 |
 | Hat 设备（0x39，1 字节） | 低 4 位=8 向帽（0 上 / 2 右 / 4 下 / 6 左，其余=松开） |
+
+**旋转映射（2026-11-28，BMW G11 NBT EVO 实车）**：旧版旋转=DPAD_UP/DOWN，横向网格里
+按几何找「下一行」→ 旋钮一格跳行/跳过同排单元。现默认 `KnobRotateMode.TAB`
+（顺时针 TAB / 逆时针 Shift+TAB = FocusFinder FORWARD/BACKWARD，行优先逐个遍历）；
+debug 包可 `setprop debug.cardeck.knob_rotate_mode tab|dpad_lr|dpad_ud`（下次会话生效）。
+Shift+TAB 走 `ICarInput.keyEventWithMeta`（回退 `input -d <id> keycombination 59 61`）。
+NBT EVO 的 `/info` 无 hidDevices（无描述符）→ Rust 走兜底解析；拨杆四向的字节位置
+尚未用「HID 原始日志」校准。
 
 注入走 `ICarInput.keyEvent(displayId, keyCode)`（UserService 的 `injectInputEvent`，
 `KeyEvent.setDisplayId` 直指虚拟屏，毫秒级）；失败回退 `input -d <id> keyevent <code>`。

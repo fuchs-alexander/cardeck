@@ -390,6 +390,19 @@ object CarInputClient {
             false
         }
 
+    /** 带 metaState 的按键注入（Shift+TAB 等）；失败时调用方回退 shell `input keycombination`。 */
+    fun keyEventWithMeta(
+        displayId: Int,
+        keyCode: Int,
+        metaState: Int,
+    ): Boolean =
+        try {
+            service?.keyEventWithMeta(displayId, keyCode, metaState) ?: false
+        } catch (t: Throwable) {
+            diag("keyEventWithMeta($displayId,$keyCode,$metaState) 失败：${t.javaClass.simpleName} ${t.message}")
+            false
+        }
+
     private val conn =
         object : ServiceConnection {
             override fun onServiceConnected(

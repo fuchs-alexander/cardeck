@@ -10,7 +10,8 @@ import android.view.KeyEvent
  * 定义）。本类只剩**边沿状态 + 键码映射**（Android 语义非协议）：
  *  - 报告字节 → [NativeBridge.nativeAirplayHidDispatch]（判定树在 Rust）；
  *  - kind=nav 的 raw 载荷（mask/delta/hat）→ [handleRaw] 边沿检测；
- *  - 输出 = Android DPAD 键码序列（注入虚拟屏，由焦点系统处理）。
+ *  - 输出 = Android 键码序列（注入虚拟屏，由焦点系统处理）：四向/按下 → DPAD/CENTER，
+ *    旋转 → 默认 TAB / Shift+TAB（[KnobRotateMode]，2026-11-28 BMW NBT EVO）。
  *
  * 与 ConsumerKeys 的分工不变：Consumer 页（0x0C）= 媒体键走
  * dispatchMediaKeyEvent（全局）；Generic Desktop 的 Wheel/Hat = 导航走
@@ -21,8 +22,30 @@ object HidNavigation {
     @Volatile
     var rawLogEnabled: Boolean = false
 
+    /**
+     * 旋钮旋转映射（[KnobRotateMode]）。会话建立时由 [KnobRotateMode.read] 写入
+     * （debug 包可经系统属性切换），默认 TAB / Shift+TAB。
+     */
+    @Volatile
+    var rotateMode: KnobRotateMode = KnobRotateMode.DEFAULT
+
     /** 单次报告最多走几步（旋钮快拧时避免一次注入几十个按键把 UI 打死）。 */
     private const val MAX_STEPS = 5
+
+    /**
+     * 输出按键 = keyCode（低 16 位）+ metaState（高 16 位）打包成一个 Int：
+     * 回调链（NativeTunnelIap2Link → AirPlayLink → SessionController）一直是
+     * `(Int) -> Unit`，打包让 Shift+TAB 无需改动整条回调签名；meta=0 时打包值
+     * 就是原始 keyCode，旧语义不变。
+     */
+    fun pack(
+        keyCode: Int,
+        metaState: Int = 0,
+    ): Int = (keyCode and 0xFFFF) or (metaState shl 16)
+
+    fun keyCodeOf(packed: Int): Int = packed and 0xFFFF
+
+    fun metaStateOf(packed: Int): Int = packed ushr 16
 
     private val lastButtonMask = HashMap<String, Int>()
     private val lastHat = HashMap<String, Int>()
@@ -35,12 +58,15 @@ object HidNavigation {
      * @param mask 按钮位图：bit0=确认、1=上、2=下、3=左、4=右、5=返回（按下边沿触发）
      * @param delta 旋钮步进（有符号，顺时针为正；null=无步进域）
      * @param hat 8 向帽值 0..7（null=无帽/非帽报告）
+     * @param mode 旋转映射（默认取 [rotateMode]）
+     * @return 打包按键（见 [pack]；用 [keyCodeOf]/[metaStateOf] 拆）
      */
     fun handleRaw(
         uuid: String,
         mask: Int,
         delta: Int?,
         hat: Int?,
+        mode: KnobRotateMode = rotateMode,
     ): List<Int> {
         val keys = ArrayList<Int>(3)
         if (hat != null) {
@@ -61,11 +87,23 @@ object HidNavigation {
             if ((pressed and 0x20) != 0) keys += KeyEvent.KEYCODE_BACK
         }
         if (delta != null && delta != 0) {
-            val key = if (delta > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
+            val key = rotationKey(clockwise = delta > 0, mode = mode)
             repeat(kotlin.math.abs(delta).coerceAtMost(MAX_STEPS)) { keys += key }
         }
         return keys
     }
+
+    /** 旋转一格 → 打包按键（顺时针=delta>0）。 */
+    private fun rotationKey(
+        clockwise: Boolean,
+        mode: KnobRotateMode,
+    ): Int =
+        when (mode) {
+            KnobRotateMode.TAB ->
+                if (clockwise) pack(KeyEvent.KEYCODE_TAB) else pack(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON)
+            KnobRotateMode.DPAD_LR -> if (clockwise) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+            KnobRotateMode.DPAD_UD -> if (clockwise) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
+        }
 
     private fun Int?.orZero(): Int = this ?: 0
 
@@ -89,9 +127,15 @@ object HidNavigation {
         lastHat.clear()
     }
 
-    /** 键盘键的可读名（日志用）。 */
-    fun nameOf(keyCode: Int): String =
+    /** 键盘键的可读名（日志用；接受打包值）。 */
+    fun nameOf(packed: Int): String {
+        val base = baseName(keyCodeOf(packed))
+        return if ((metaStateOf(packed) and KeyEvent.META_SHIFT_ON) != 0) "Shift+$base" else base
+    }
+
+    private fun baseName(keyCode: Int): String =
         when (keyCode) {
+            KeyEvent.KEYCODE_TAB -> "Tab"
             KeyEvent.KEYCODE_DPAD_UP -> "上"
             KeyEvent.KEYCODE_DPAD_DOWN -> "下"
             KeyEvent.KEYCODE_DPAD_LEFT -> "左"

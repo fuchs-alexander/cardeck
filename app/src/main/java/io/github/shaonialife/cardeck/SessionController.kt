@@ -26,6 +26,7 @@ import io.github.shaonialife.cardeck.iap2.Iap2SenderSession
 import io.github.shaonialife.cardeck.input.ConsumerKeys
 import io.github.shaonialife.cardeck.input.Contact
 import io.github.shaonialife.cardeck.input.HidNavigation
+import io.github.shaonialife.cardeck.input.KnobRotateMode
 import io.github.shaonialife.cardeck.input.TouchRouter
 import io.github.shaonialife.cardeck.launcher.VirtualLauncher
 import io.github.shaonialife.cardeck.launcher.settings.AppOrientationCompat
@@ -212,7 +213,11 @@ object SessionController {
      * （多 ~30ms 但不会丢键）。dок 屏不参与——跨屏焦点需要 Launcher 侧改造，见
      * docs/HID-KNOB.md。
      */
-    private fun injectNavigationKey(keyCode: Int) {
+
+    /** @param packed [HidNavigation.pack] 打包值（meta=0 时即原始 keyCode）。 */
+    private fun injectNavigationKey(packed: Int) {
+        val keyCode = HidNavigation.keyCodeOf(packed)
+        val metaState = HidNavigation.metaStateOf(packed)
         // 优先注入「当前可见的应用屏」（桌面网格 / 打开中的应用屏），否则退回主应用屏
         val displayId =
             VirtualLauncher.activeAppDisplayId().takeIf { it > 0 }
@@ -221,8 +226,21 @@ object SessionController {
             appendLog("HID: 应用屏未就绪（displayId=$displayId）——导航键忽略")
             return
         }
-        if (CarInputClient.keyEvent(displayId, keyCode)) return
-        Shell.exec("input -d $displayId keyevent $keyCode", 3_000L)
+        if (metaState == 0) {
+            if (CarInputClient.keyEvent(displayId, keyCode)) return
+            Shell.exec("input -d $displayId keyevent $keyCode", 3_000L)
+            return
+        }
+        if (CarInputClient.keyEventWithMeta(displayId, keyCode, metaState)) return
+        // 回退：shell `input keycombination`（Android 13+）只能表达 Shift 组合
+        if ((metaState and android.view.KeyEvent.META_SHIFT_ON) != 0) {
+            Shell.exec(
+                "input -d $displayId keycombination ${android.view.KeyEvent.KEYCODE_SHIFT_LEFT} $keyCode",
+                3_000L,
+            )
+        } else {
+            Shell.exec("input -d $displayId keyevent $keyCode", 3_000L)
+        }
     }
 
     /**
@@ -2748,6 +2766,9 @@ object SessionController {
                         currentSharedSecret = sessionKey
                         currentAudioHost =
                             client.activeHost ?: EndpointHosts.candidates(client.currentEndpoint.ipAddresses).firstOrNull()
+                        // 旋钮旋转映射每会话读一次（debug 包 setprop debug.cardeck.knob_rotate_mode）
+                        HidNavigation.rotateMode = KnobRotateMode.read()
+                        appendLog("HID: 旋钮旋转映射=${HidNavigation.rotateMode}")
                         client.connectEventChannel(eventsWrite, eventsRead, setup) { command ->
                             when (command["type"]) {
                                 "hidSendReport" -> {

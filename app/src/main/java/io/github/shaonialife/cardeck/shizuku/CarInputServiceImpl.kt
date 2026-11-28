@@ -1177,11 +1177,21 @@ class CarInputServiceImpl(
     override fun keyEvent(
         displayId: Int,
         keyCode: Int,
+    ): Boolean = keyEventWithMeta(displayId, keyCode, 0)
+
+    /**
+     * 带 metaState 的按键（旋钮逆时针 = Shift+TAB）：ViewRootImpl 只看事件自身的
+     * metaState（`hasModifiers(META_SHIFT_ON)` → FOCUS_BACKWARD），无需单独注入 SHIFT 键。
+     */
+    override fun keyEventWithMeta(
+        displayId: Int,
+        keyCode: Int,
+        metaState: Int,
     ): Boolean {
         val now = SystemClock.uptimeMillis()
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
         if (!inject(down, displayId)) return false
-        val up = KeyEvent(now, now + 24, KeyEvent.ACTION_UP, keyCode, 0)
+        val up = KeyEvent(now, now + 24, KeyEvent.ACTION_UP, keyCode, 0, metaState)
         return inject(up, displayId)
     }
 

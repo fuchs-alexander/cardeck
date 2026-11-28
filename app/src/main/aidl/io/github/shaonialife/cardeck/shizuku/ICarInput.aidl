@@ -74,4 +74,8 @@ interface ICarInput {
     // 服务进程 PID：应用侧清理「非当前绑定进程」的陈旧 UserService 时用于排除自己
     // （旧进程持有的虚拟屏跨进程无法 release，杀进程是唯一释放途径，见 CarInputClient）。
     int pid();
+
+    // 带 metaState 的按键注入（iDrive 旋钮旋转 → Shift+TAB 反向遍历焦点，2026-11-28）。
+    // 追加在末尾：旧方法事务号不变。语义同 keyEvent，差别只是 DOWN/UP 都带 metaState。
+    boolean keyEventWithMeta(int displayId, int keyCode, int metaState);
 }
