@@ -46,6 +46,7 @@ import io.github.shaonialife.cardeck.shizuku.CarInputClient
 import io.github.shaonialife.cardeck.shizuku.Shell
 import io.github.shaonialife.cardeck.shizuku.ShizukuGate
 import io.github.shaonialife.cardeck.ui.ConnectingBanner
+import io.github.shaonialife.cardeck.ui.PhoneScreenPolicy
 import io.github.shaonialife.cardeck.ui.ScreenDimmer
 import io.github.shaonialife.cardeck.util.Bg
 import io.github.shaonialife.cardeck.util.DebugFileLog
@@ -952,6 +953,41 @@ object SessionController {
                         },
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * 会话起流后决定手机屏策略（[PhoneScreenPolicy]）。
+     *
+     * Android 17（LineageOS 24，`separate_timeouts`）会忽略 OWN_DISPLAY_GROUP，CarPlay 虚拟屏
+     * 落进默认显示组 0：手机面板一休眠，车机画面随之冻结（2026-11-28 OnePlus 8T 实证）。
+     * 探测到组 0 时不看用户开关，强制「屏幕超时最大（系统保持唤醒）+ 面板断电」——
+     * 手机可以放抽屉里无人操作。其它情况仍按「常亮+暗幕」/「连接时真息屏」两个开关。
+     */
+    private fun applyPhoneScreenPlan(ctx: Context) {
+        Bg.run("phone-screen-plan") {
+            val dump =
+                Shell
+                    .exec("dumpsys display | grep -F 'DisplayInfo{\"CarPlay'", 4_000L)
+                    .output
+            val groups = PhoneScreenPolicy.carPlayDisplayGroups(dump)
+            val inDefault = PhoneScreenPolicy.carPlayInDefaultGroup(dump)
+            val plan =
+                PhoneScreenPolicy.plan(
+                    alwaysOnPref = DisplayPrefs.alwaysOnDim(ctx),
+                    screenOffPref = DisplayPrefs.screenOffOnConnect(ctx),
+                    inDefaultGroup = inDefault,
+                )
+            appendLog("SCREEN: CarPlay 显示组 $groups（默认组0=$inDefault）→ 常亮=${plan.stayAwake} 真息屏=${plan.panelOff} 强制=${plan.forced}")
+            if (plan.forced) {
+                appendLog("SCREEN: 虚拟屏在默认显示组 0（系统忽略 OWN_DISPLAY_GROUP）——强制无头模式：屏幕超时最大 + 面板断电")
+            }
+            if (plan.stayAwake) ScreenDimmer.ensureStayAwakeForSession(ctx)
+            if (plan.panelOff) {
+                enterPhoneScreenOff()
+            } else {
+                appendLog("SCREEN: 「连接时真息屏」已关闭——本次仅用暗幕")
             }
         }
     }
@@ -3176,11 +3212,8 @@ object SessionController {
                                         // → Rust 即回 5001 快照=最后注入 attrs）
                                         registerNowPlayingRelay()
                                         // 虚拟屏已建好 → 按「连接时真息屏」开关决定是否硬件断电
-                                        if (DisplayPrefs.screenOffOnConnect(context)) {
-                                            enterPhoneScreenOff()
-                                        } else {
-                                            appendLog("SCREEN: 「连接时真息屏」已关闭——本次仅用暗幕")
-                                        }
+                                        // （Android 17 显示组探测：虚拟屏落默认组 0 时强制常亮 + 真息屏）
+                                        applyPhoneScreenPlan(context)
                                     }
                                 }
                             }

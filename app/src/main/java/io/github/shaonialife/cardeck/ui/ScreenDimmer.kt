@@ -406,6 +406,14 @@ object ScreenDimmer {
 
     // ---- 屏幕常亮：改系统屏幕超时为永不，断开时恢复 ----
 
+    /**
+     * 会话期强制常亮（不依赖「常亮+暗幕」开关）：[PhoneScreenPolicy] 探测到虚拟屏落进默认
+     * 显示组 0 时调用。恢复沿用 [setSessionActive]`(false)` 里无条件的 [restoreTimeout]（按备份键）。
+     */
+    fun ensureStayAwakeForSession(ctx: Context) {
+        enableStayAwake(ctx.applicationContext)
+    }
+
     private fun enableStayAwake(ctx: Context) {
         Bg.run("dimmer-stayawake") {
             val current =
