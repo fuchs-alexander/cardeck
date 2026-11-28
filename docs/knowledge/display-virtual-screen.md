@@ -634,3 +634,23 @@
   事件 dump 写 carinput_svc.log）；⑧ **AIDL 接口变更 = 必须杀 `:car_input` 进程再测**
   ——Shizuku 复用旧进程跑旧 AIDL，新事务码参数错位（触摸全灭/事件打歪），app 内
   自清机制不够及时；⑨ 触摸注入节流已移除（队列合并替代，设置项删除）。
+- **Android 17（LineageOS 24）`separate_timeouts` 使 OWN_DISPLAY_GROUP 失效**（2026-11-28，OnePlus 8T 实证）：
+  `DisplayManagerFlags.separate_timeouts=true` 时 `LogicalDisplayMapper.assignDisplayGroupLocked`
+  对「layout 组名为空」的屏先经 `DisplayGroupAllocator` 算出 `decidedGroupId`（非桌面模式 →
+  `GROUP_TYPE_PRIMARY=""` → 默认组 0），而 `assignDisplayGroupIdLocked` 只要 `decidedGroupId` 有效且
+  非设备组就**直接返回它，忽略 `FLAG_OWN_DISPLAY_GROUP`**。现象：`dumpsys display` 里虚拟屏
+  DeviceInfo 带 `FLAG_OWN_DISPLAY_GROUP`，但 `displayGroupId 0`、`Display Groups: size=1`；
+  per-display 亮屏锁 `powerGroupId=0`。后果：手机主屏超时/按电源键 → 整组（含车机虚拟屏）休眠，
+  车机画面停住。VDM 路线也救不了：VDM 屏若带 OWN_DISPLAY_GROUP 同样落组 0（只有不带该 flag、
+  走设备组时才分组）；且 8T 上 `:car_input` 以 root(uid 0) 运行，`createVirtualDevice` 报
+  `Package name com.android.shell does not belong to calling uid 0`。可用对策：会话期保持系统
+  唤醒（「常亮+暗幕」把 screen_off_timeout 设为最大）+「连接时真息屏」（只断面板电，框架仍醒）；
+  别按电源键。
+- **`am start -n` 组件名必须 shell 转义**（2026-11-28）：`Shell.exec` 走 `sh -c`，含 `$` 的组件
+  （YouTube/Morphe `…honeycomb.Shell$HomeActivity`）未加引号时 `$HomeActivity` 被展开成空串 →
+  `START_CLASS_NOT_FOUND`（result code -92），日志 `LAUNCH(...) ok=false`。统一用
+  `shizuku/ShellQuote.kt` 的 `amStartCommand()`/`shellQuote()`。
+- **CarInputServiceImpl 初始化顺序**（2026-11-28）：init 块里用到的实例属性必须声明在 init 之前；
+  `watchdogStarted` 曾声明在后 → init 中 NPE、display 电源看门狗从未启动（carinput_svc.log
+  「看门狗启动失败…AtomicBoolean.compareAndSet…null」）。改为 companion；看门狗线程取
+  `shellContext`（lazy，声明在 init 之后）改到首轮轮询时再取。
