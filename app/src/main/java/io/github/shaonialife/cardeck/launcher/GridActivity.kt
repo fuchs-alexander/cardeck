@@ -96,8 +96,17 @@ class GridActivity : AppCompatActivity() {
         runOnUiThread {
             applyDashCardChrome()
             refreshDashWallpaper()
+            // 主题切换：桌面格重绑（焦点框/标签样式）
+            val theme = LauncherTheme.current(this)
+            if (theme != boundTheme) {
+                boundTheme = theme
+                pager?.adapter?.notifyDataSetChanged()
+            }
         }
     }
+
+    /** 桌面格当前绑定所用主题。 */
+    private var boundTheme = LauncherTheme.STANDARD
 
     /** 地图布局变化（全屏/分屏切换改变音乐卡壁纸切片区域）。
      *  具名字段（勿内联匿名 lambda）：onDestroy 才能对称移除，否则桌面重建累积泄漏。 */
@@ -367,6 +376,7 @@ class GridActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         current = this
         setContentView(R.layout.activity_grid)
+        boundTheme = LauncherTheme.current(this)
 
         // 格子尺寸/行数按屏幕动态计算（布局关系在 XML，尺寸测量在代码）
         computeCellMetrics()
@@ -855,9 +865,8 @@ class GridActivity : AppCompatActivity() {
                 // 网格单元必须可聚焦 + 有可见高亮框（按键会自动退出 touch mode）。
                 view.isFocusable = true
                 view.isFocusableInTouchMode = false
-                view.foreground =
-                    androidx.core.content.ContextCompat
-                        .getDrawable(this@GridActivity, R.drawable.focus_ring)
+                // 焦点框 + 标签样式随主题（标准 = focus_ring，与原实现相同）
+                ThemedViews.applyGridCell(view, boundTheme)
                 grid.addView(
                     view,
                     GridLayout.LayoutParams().apply {

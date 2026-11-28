@@ -81,8 +81,17 @@ class DockActivity : AppCompatActivity() {
     /** 壁纸变更监听（WallpaperStore 主线程回调；解码在本类自行切后台线程）。 */
     private val wallpaperListener = { _: Long -> refreshWallpaperIfChanged() }
 
-    /** dock 外观偏好监听（设置页拖动滑条即时生效）。 */
-    private val dockPrefsListener: () -> Unit = { runOnUiThread { applyDockPrefs() } }
+    /** dock 外观偏好监听（设置页拖动滑条/切换主题即时生效）。 */
+    private val dockPrefsListener: () -> Unit =
+        {
+            runOnUiThread {
+                applyDockPrefs()
+                applyThemeIfChanged()
+            }
+        }
+
+    /** 已应用的桌面主题（标准主题首帧不改 XML 外观；切换时才着色/还原）。 */
+    private var appliedTheme = LauncherTheme.STANDARD
 
     private val batteryReceiver =
         object : BroadcastReceiver() {
@@ -139,6 +148,7 @@ class DockActivity : AppCompatActivity() {
         // dock 外观（暗幕/模糊）：应用当前值 + 监听设置页调整
         DockPrefs.addListener(dockPrefsListener)
         applyDockPrefs()
+        applyThemeIfChanged()
         // 系统受保护广播：ACTION_BATTERY_CHANGED 为 sticky，注册即回填当前电量
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
@@ -244,18 +254,23 @@ class DockActivity : AppCompatActivity() {
         }
     }
 
-    /** 逐级缩小字号直至文本宽度放得下（设计 px × designScale；行程 22→12，对照设计原型）。 */
-    private fun fitClockText(view: TextView) {
-        val available = view.width - view.paddingLeft - view.paddingRight
-        if (available <= 0) return
-        val scale = designScale
-        var size = 22f * scale
-        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
-        val paint = view.paint
-        while (size > 12f * scale && paint.measureText(view.text.toString()) > available) {
-            size -= 0.5f * scale
-            view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
-        }
+    /** 逐级缩小字号直至文本宽度放得下（实现见 ThemedViews.fitClockText，与预览测试共用）。 */
+    private fun fitClockText(view: TextView) = ThemedViews.fitClockText(view, designScale)
+
+    /**
+     * 主题着色（时钟/电量/分隔线/回桌面焦点 + 图标焦点 + 电量条色）。
+     * 主题未变不重复处理；标准主题首帧保持 XML 原样。
+     */
+    private fun applyThemeIfChanged() {
+        val theme = LauncherTheme.current(this)
+        if (theme == appliedTheme) return
+        appliedTheme = theme
+        val root = findViewById<View>(android.R.id.content) ?: return
+        ThemedViews.applyDock(root, theme)
+        // 电量条颜色：读 sticky 电量广播重绘；图标焦点：强制重建
+        updateBattery(runCatching { registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull())
+        lastRendered = emptyList()
+        refresh()
     }
 
     private fun updateBattery(intent: Intent?) {
@@ -283,7 +298,7 @@ class DockActivity : AppCompatActivity() {
                             }
                     }
                 }
-                fill.setBackgroundColor(if (percent <= 20) 0xFFFF6B6B.toInt() else 0xFF34C759.toInt())
+                fill.setBackgroundColor(batteryFillColor(appliedTheme, percent))
             }
         }
     }
@@ -318,8 +333,7 @@ class DockActivity : AppCompatActivity() {
         lastRendered = current
         container.removeAllViews()
         val density = resources.displayMetrics.density
-        val iconPx = ((if (barForm) 32 else 30) * density).toInt()
-        val pad = (6 * density).toInt()
+        val (iconPx, pad) = ThemedViews.dockIconMetrics(density, barForm)
         val iconCache = VirtualLauncher.iconCache
         var missing = false
         ordered.forEach { component ->
@@ -341,6 +355,7 @@ class DockActivity : AppCompatActivity() {
                     setOnClickListener {
                         Bg.run("launch-app") { VirtualLauncher.launchApp(component) }
                     }
+                    ThemedViews.applyDockIcon(this, appliedTheme)
                 },
                 LinearLayout.LayoutParams(iconPx + pad * 2, iconPx + pad * 2),
             )
