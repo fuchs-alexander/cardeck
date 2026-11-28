@@ -115,4 +115,9 @@
     <string name="settings_audio_cap_note_projection">Wiedergabeaufnahme (Standard): nutzt die MediaProjection-Freigabe (Bildschirmübertragung); ohne diese Berechtigung Rückfall auf REMOTE_SUBMIX. Gilt ab der nächsten Verbindung.</string>
     <string name="settings_audio_cap_submix_toast">Bevorzugte Audioaufnahme: REMOTE_SUBMIX (gilt ab der nächsten Verbindung)</string>
     <string name="settings_audio_cap_projection_toast">Bevorzugte Audioaufnahme: Wiedergabeaufnahme (gilt ab der nächsten Verbindung)</string>
+    <string name="settings_quick_applied">Übernommen: %1$s</string>
+    <string name="settings_quick_missing">Fehlt: %1$s</string>
+    <string name="settings_quick_default_map">Standardkarte: %1$s</string>
+    <string name="settings_quick_kept_map">Standardkarte bleibt: %1$s</string>
+    <string name="settings_theme_toast">Design: %1$s</string>
 </resources>

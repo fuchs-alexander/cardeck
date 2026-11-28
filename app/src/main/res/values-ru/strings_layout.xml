@@ -131,4 +131,10 @@
     <string name="layout_dashboard_media">Медиа</string>
     <string name="layout_dashboard_not_playing">Ничего не воспроизводится</string>
     <string name="layout_dashboard_media_disconnected">Медиаданные не подключены</string>
+    <string name="layout_dock_theme">Оформление</string>
+    <string name="layout_dock_theme_standard">Стандарт</string>
+    <string name="layout_dock_theme_bmw">BMW ID6</string>
+    <string name="layout_dock_theme_desc" formatted="false">BMW ID6: нейтральные чёрно-серые цвета и красная рамка выбора; ширина дока по умолчанию 70%, если вы не сохранили свою.</string>
+    <string name="layout_dock_quick_access">Применить быстрый доступ</string>
+    <string name="layout_dock_quick_access_desc">Добавляет установленные Google Maps, Spotify и SmartTube на главный экран (только добавляет, ничего не удаляет). Google Maps становится картой по умолчанию, если другая не задана.</string>
 </resources>

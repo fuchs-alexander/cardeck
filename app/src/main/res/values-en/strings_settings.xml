@@ -115,4 +115,9 @@
     <string name="settings_audio_cap_note_projection">Playback capture (default): uses the MediaProjection casting permission; falls back to REMOTE_SUBMIX without casting permission. Applies on next connection.</string>
     <string name="settings_audio_cap_submix_toast">Preferred audio capture: REMOTE_SUBMIX (applies on next connection)</string>
     <string name="settings_audio_cap_projection_toast">Preferred audio capture: playback capture (applies on next connection)</string>
+    <string name="settings_quick_applied">Added: %1$s</string>
+    <string name="settings_quick_missing">Missing: %1$s</string>
+    <string name="settings_quick_default_map">Default map: %1$s</string>
+    <string name="settings_quick_kept_map">Default map kept: %1$s</string>
+    <string name="settings_theme_toast">Design: %1$s</string>
 </resources>

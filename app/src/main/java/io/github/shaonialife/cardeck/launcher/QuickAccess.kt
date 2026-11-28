@@ -2,6 +2,7 @@ package io.github.shaonialife.cardeck.launcher
 
 import android.content.ComponentName
 import android.content.Context
+import io.github.shaonialife.cardeck.R
 
 /**
  * BMW ID6 主题的「快捷入口」：Google Maps / Spotify / SmartTube 一键加到桌面
@@ -59,6 +60,42 @@ object QuickAccess {
         plan.setDefaultMap?.let { DefaultMapPrefs.set(context, it) }
         return plan
     }
+
+    /** 设置页状态行：「已添加 · 未安装 · 默认地图」按需拼接（品牌名不翻译）。 */
+    fun statusText(
+        context: Context,
+        plan: QuickAccessPlan,
+    ): String {
+        val parts = mutableListOf<String>()
+        if (plan.applied.isNotEmpty()) {
+            parts += context.getString(R.string.settings_quick_applied, plan.applied.joinToString(", "))
+        }
+        if (plan.missing.isNotEmpty()) {
+            parts += context.getString(R.string.settings_quick_missing, plan.missing.joinToString(", "))
+        }
+        plan.setDefaultMap?.let {
+            parts += context.getString(R.string.settings_quick_default_map, appLabel(context, it))
+        }
+        plan.keptMap?.let {
+            parts += context.getString(R.string.settings_quick_kept_map, appLabel(context, it))
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun appLabel(
+        context: Context,
+        pkg: String,
+    ): String =
+        if (pkg == MAPS_PACKAGE) {
+            "Google Maps"
+        } else {
+            runCatching {
+                context.packageManager
+                    .getApplicationInfo(pkg, 0)
+                    .loadLabel(context.packageManager)
+                    .toString()
+            }.getOrDefault(pkg)
+        }
 
     private fun launchComponent(
         context: Context,

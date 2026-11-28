@@ -131,4 +131,10 @@
     <string name="layout_dashboard_media">Medien</string>
     <string name="layout_dashboard_not_playing">Keine Wiedergabe</string>
     <string name="layout_dashboard_media_disconnected">Medieninfos nicht verbunden</string>
+    <string name="layout_dock_theme">Design</string>
+    <string name="layout_dock_theme_standard">Standard</string>
+    <string name="layout_dock_theme_bmw">BMW ID6</string>
+    <string name="layout_dock_theme_desc" formatted="false">BMW ID6: neutrales Schwarz/Grau, rote Auswahl. Das Dock ist standardmäßig 70 % breit, solange keine eigene Breite gespeichert ist.</string>
+    <string name="layout_dock_quick_access">Schnellzugriffe übernehmen</string>
+    <string name="layout_dock_quick_access_desc">Legt die installierten Apps Google Maps, Spotify und SmartTube auf den Startbildschirm (nur hinzufügen, nichts entfernen). Google Maps wird Standardkarte, wenn keine andere gesetzt ist.</string>
 </resources>

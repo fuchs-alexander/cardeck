@@ -131,4 +131,10 @@
     <string name="layout_dashboard_media">Media</string>
     <string name="layout_dashboard_not_playing">Not playing</string>
     <string name="layout_dashboard_media_disconnected">Media info not connected</string>
+    <string name="layout_dock_theme">Design</string>
+    <string name="layout_dock_theme_standard">Standard</string>
+    <string name="layout_dock_theme_bmw">BMW ID6</string>
+    <string name="layout_dock_theme_desc" formatted="false">BMW ID6: neutral black/grey colours with a red selection frame; the dock defaults to 70% width unless you saved your own width.</string>
+    <string name="layout_dock_quick_access">Apply quick access</string>
+    <string name="layout_dock_quick_access_desc">Adds the installed apps Google Maps, Spotify and SmartTube to the home screen (adds only, never removes). Google Maps becomes the default map unless another one is set.</string>
 </resources>

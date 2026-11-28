@@ -119,4 +119,9 @@
     <string name="settings_audio_cap_note_projection">Захват воспроизведения (по умолчанию): через разрешение MediaProjection на трансляцию экрана; без этого разрешения используется REMOTE_SUBMIX. Вступит в силу при следующем подключении.</string>
     <string name="settings_audio_cap_submix_toast">Предпочтительный захват звука: REMOTE_SUBMIX (при следующем подключении)</string>
     <string name="settings_audio_cap_projection_toast">Предпочтительный захват звука: захват воспроизведения (при следующем подключении)</string>
+    <string name="settings_quick_applied">Добавлено: %1$s</string>
+    <string name="settings_quick_missing">Не установлено: %1$s</string>
+    <string name="settings_quick_default_map">Карта по умолчанию: %1$s</string>
+    <string name="settings_quick_kept_map">Карта по умолчанию сохранена: %1$s</string>
+    <string name="settings_theme_toast">Оформление: %1$s</string>
 </resources>

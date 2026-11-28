@@ -18,6 +18,8 @@ import io.github.shaonialife.cardeck.launcher.DashSplitPrefs
 import io.github.shaonialife.cardeck.launcher.DefaultMapPrefs
 import io.github.shaonialife.cardeck.launcher.DesktopApps
 import io.github.shaonialife.cardeck.launcher.DockPrefs
+import io.github.shaonialife.cardeck.launcher.LauncherTheme
+import io.github.shaonialife.cardeck.launcher.QuickAccess
 import io.github.shaonialife.cardeck.launcher.VirtualLauncher
 import io.github.shaonialife.cardeck.launcher.settings.AppRowsAdapter.AppHolder
 import io.github.shaonialife.cardeck.ui.DarkMessageDialog
@@ -395,9 +397,15 @@ class DockPanelFragment : SettingsPanelFragment() {
         // 实时生效不同：dock 虚拟屏的像素尺寸/密度按会话建立时的偏好创建）
         val widthSeek = view.findViewById<SeekBar>(R.id.dockWidthSeek)
         val widthValue = view.findViewById<TextView>(R.id.dockWidthValue)
-        val savedWidth = DockPrefs.widthPercent(requireContext())
-        widthSeek.progress = (savedWidth - DockPrefs.WIDTH_MIN) / DockPrefs.WIDTH_STEP
-        widthValue.text = "$savedWidth%"
+
+        // 滑条显示生效值（未保存时为主题默认值：标准 100 / BMW 70）
+        fun showEffectiveWidth() {
+            val effective = DockPrefs.widthPercent(requireContext())
+            widthSeek.progress = (effective - DockPrefs.WIDTH_MIN) / DockPrefs.WIDTH_STEP
+            widthValue.text = "$effective%"
+        }
+        showEffectiveWidth()
+        setupTheme(view) { showEffectiveWidth() }
         widthSeek.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(
@@ -465,6 +473,59 @@ class DockPanelFragment : SettingsPanelFragment() {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
             },
         )
+    }
+
+    /**
+     * 设计（主题）分段选择 + BMW 快捷入口。切到 BMW ID6 时自动执行一次快捷入口
+     * （只写偏好、只追加）；按钮供装完应用后补登记。标准主题不触发任何快捷入口。
+     */
+    private fun setupTheme(
+        view: View,
+        onThemeChanged: () -> Unit,
+    ) {
+        val ctx = requireContext()
+        val stdBtn = view.findViewById<TextView>(R.id.btnThemeStandard)
+        val bmwBtn = view.findViewById<TextView>(R.id.btnThemeBmw)
+        val bmwSection = view.findViewById<View>(R.id.themeBmwSection)
+        val status = view.findViewById<TextView>(R.id.quickAccessStatus)
+
+        fun refresh() {
+            val bmw = LauncherTheme.isBmw(ctx)
+            stdBtn.setBackgroundResource(if (bmw) R.drawable.bg_segment else R.drawable.bg_segment_sel)
+            stdBtn.setTextColor(if (bmw) 0xFF8E8E93.toInt() else 0xFFFFFFFF.toInt())
+            bmwBtn.setBackgroundResource(if (bmw) R.drawable.bg_segment_sel else R.drawable.bg_segment)
+            bmwBtn.setTextColor(if (bmw) 0xFFFFFFFF.toInt() else 0xFF8E8E93.toInt())
+            bmwSection.visibility = if (bmw) View.VISIBLE else View.GONE
+        }
+
+        fun applyQuickAccess() {
+            loadApps {
+                if (!isAdded || !LauncherTheme.isBmw(ctx)) return@loadApps
+                val plan = QuickAccess.apply(ctx, apps)
+                status.text = QuickAccess.statusText(ctx, plan)
+            }
+        }
+
+        fun select(theme: String) {
+            if (LauncherTheme.current(ctx) == theme) return
+            LauncherTheme.set(ctx, theme)
+            refresh()
+            onThemeChanged()
+            hostToast(
+                getString(
+                    R.string.settings_theme_toast,
+                    getString(
+                        if (theme == LauncherTheme.BMW_ID6) R.string.layout_dock_theme_bmw else R.string.layout_dock_theme_standard,
+                    ),
+                ),
+            )
+            if (theme == LauncherTheme.BMW_ID6) applyQuickAccess()
+        }
+
+        stdBtn.setOnClickListener { select(LauncherTheme.STANDARD) }
+        bmwBtn.setOnClickListener { select(LauncherTheme.BMW_ID6) }
+        view.findViewById<View>(R.id.btnQuickAccess).setOnClickListener { applyQuickAccess() }
+        refresh()
     }
 }
 

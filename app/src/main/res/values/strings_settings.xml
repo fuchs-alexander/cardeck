@@ -113,4 +113,9 @@
     <string name="settings_audio_cap_note_projection">播放捕获（默认）：走 MediaProjection 投屏授权；无投屏权限时自动回退 REMOTE_SUBMIX。下次连接生效。</string>
     <string name="settings_audio_cap_submix_toast">音频采集首选：REMOTE_SUBMIX（下次连接生效）</string>
     <string name="settings_audio_cap_projection_toast">音频采集首选：播放捕获（下次连接生效）</string>
+    <string name="settings_quick_applied">已添加：%1$s</string>
+    <string name="settings_quick_missing">未安装：%1$s</string>
+    <string name="settings_quick_default_map">默认地图：%1$s</string>
+    <string name="settings_quick_kept_map">默认地图保持：%1$s</string>
+    <string name="settings_theme_toast">设计：%1$s</string>
 </resources>
