@@ -25,18 +25,18 @@ class QuickAccessStatusTest {
     @Test
     fun appliedAndMissing() {
         assertEquals(
-            "Übernommen: Google Maps, Spotify · Fehlt: SmartTube",
-            QuickAccess.statusText(ctx, plan(listOf("Google Maps", "Spotify"), listOf("SmartTube"))),
+            "Übernommen: Google Maps, Spotify · Fehlt: YouTube",
+            QuickAccess.statusText(ctx, plan(listOf("Google Maps", "Spotify"), listOf("YouTube"))),
         )
     }
 
     @Test
     fun defaultMapSetIsMentioned() {
         assertEquals(
-            "Übernommen: Google Maps · Fehlt: Spotify, SmartTube · Standardkarte: Google Maps",
+            "Übernommen: Google Maps · Fehlt: Spotify, YouTube · Standardkarte: Google Maps",
             QuickAccess.statusText(
                 ctx,
-                plan(listOf("Google Maps"), listOf("Spotify", "SmartTube"), setDefaultMap = QuickAccess.MAPS_PACKAGE),
+                plan(listOf("Google Maps"), listOf("Spotify", "YouTube"), setDefaultMap = QuickAccess.MAPS_PACKAGE),
             ),
         )
     }
@@ -52,8 +52,8 @@ class QuickAccessStatusTest {
     @Test
     fun nothingInstalled() {
         assertEquals(
-            "Fehlt: Google Maps, Spotify, SmartTube",
-            QuickAccess.statusText(ctx, plan(missing = listOf("Google Maps", "Spotify", "SmartTube"))),
+            "Fehlt: Google Maps, Spotify, YouTube",
+            QuickAccess.statusText(ctx, plan(missing = listOf("Google Maps", "Spotify", "YouTube"))),
         )
     }
 }

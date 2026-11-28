@@ -5,7 +5,7 @@ import android.content.Context
 import io.github.shaonialife.cardeck.R
 
 /**
- * BMW ID6 主题的「快捷入口」：Google Maps / Spotify / SmartTube 一键加到桌面
+ * BMW ID6 主题的「快捷入口」：Google Maps / Spotify / YouTube（Morphe）一键加到桌面
  * （仅追加、仅已安装者），Google Maps 在未设置（或已卸载）手动地图时设为默认地图。
  * 只写偏好（DesktopApps / DefaultMapPrefs），不拉起任何应用、不自动播放。
  * 触发：切换到 BMW ID6 时自动一次 + 设置页按钮（装完应用后补登记）。
@@ -14,20 +14,19 @@ object QuickAccess {
     const val MAPS_PACKAGE = "com.google.android.apps.maps"
     const val SPOTIFY_PACKAGE = "com.spotify.music"
 
-    /** SmartTube 候选包名（按顺序取第一个已安装者；旧包名已废弃，不收录）。 */
-    val SMARTTUBE_PACKAGES: List<String> =
-        listOf(
-            "app.smarttube.fdroid", // F-Droid 版（用户实际安装）
-            "org.smarttube.stable", // GitHub Stable（启动入口 com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity）
-            "org.smarttube.beta", // 未实测
-        )
+    /**
+     * YouTube 候选包名：用户自行 Morphe 打补丁的版本（启动入口
+     * com.google.android.youtube.app.honeycomb.Shell$HomeActivity）。SmartTube 已由用户
+     * 改为 YouTube（2026-11-28），不再收录；旧版写入的 SmartTube 桌面项照常保留（只追加）。
+     */
+    val YOUTUBE_PACKAGES: List<String> = listOf("app.morphe.android.youtube")
 
     /** 目标：显示名（品牌名，不翻译）→ 候选包名（按优先序）。 */
     internal val TARGETS: List<Pair<String, List<String>>> =
         listOf(
             "Google Maps" to listOf(MAPS_PACKAGE),
             "Spotify" to listOf(SPOTIFY_PACKAGE),
-            "SmartTube" to SMARTTUBE_PACKAGES,
+            "YouTube" to YOUTUBE_PACKAGES,
         )
 
     fun allCandidatePackages(): List<String> = TARGETS.flatMap { it.second }
