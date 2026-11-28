@@ -383,6 +383,13 @@ class WifiCarPlayConnector(
         val newCallback =
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    // 只绑第一次回调的网络（=调用方确认已连着的车机热点）：车机热点丢失后
+                    // 本请求仍挂着，系统切到家庭 WiFi 时会再回调 onAvailable——盲绑会把
+                    // 进程钉在家庭网上，后续入网判「已在位」（2026-11-28 8T：网络 107/LAGER）
+                    if (!shouldBindOnAvailable(alreadyReported = reported.get())) {
+                        log("WiFi: 忽略后续 WiFi 网络 $network（非本次绑定的车机热点）")
+                        return
+                    }
                     boundNetwork.set(network)
                     val bound = connectivityManager.bindProcessToNetwork(network)
                     log("WiFi: 已绑定当前WiFi网络 $network bindProcessToNetwork=$bound")
@@ -432,5 +439,10 @@ class WifiCarPlayConnector(
         if (boundNetwork.getAndSet(null) != null) {
             connectivityManager.bindProcessToNetwork(null)
         }
+    }
+
+    companion object {
+        /** bindCurrentWifi：只有第一次 onAvailable 绑定（后续=系统换到别的 WiFi，不是车机热点）。 */
+        fun shouldBindOnAvailable(alreadyReported: Boolean): Boolean = !alreadyReported
     }
 }

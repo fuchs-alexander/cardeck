@@ -67,5 +67,12 @@ object PhoneScreenPolicy {
         headlessLock: Boolean,
     ): PanelTouch = if (panelOffByUs && headlessLock) PanelTouch.IGNORE else PanelTouch.WAKE
 
+    /**
+     * HU bricht ab (VideoSender.onEnded): Handy nur schlafen legen, wenn keine Wiederverbindung mehr
+     * erwartet wird. Im Retention-Zustand (Wiederverbindung läuft) bleibt es wach – sonst hängt im
+     * Doze der WLAN-Beitritt (8T 23:25:32 belegt). Ende der Retention legt es dann schlafen.
+     */
+    fun sleepOnCarSideEnd(retentionActive: Boolean): Boolean = !retentionActive
+
     const val DEFAULT_DISPLAY_GROUP = 0
 }
