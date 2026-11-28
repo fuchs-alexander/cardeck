@@ -3,6 +3,7 @@ package io.github.shaonialife.cardeck.airplay
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import io.github.shaonialife.cardeck.BuildConfig
 import io.github.shaonialife.cardeck.audio.AudioCodec
 import io.github.shaonialife.cardeck.audio.AudioProfile
 import io.github.shaonialife.cardeck.iap2.Iap2SenderSession
@@ -133,6 +134,7 @@ class AirPlayLink(
      * fw: apsession 生命周期跨 control setup）。0 = 无 Rust 会话（走旧路径）。
      */
     private var controlSessionHandle: Long = 0L
+    private var setupTraceReadKey: ByteArray? = null
 
     /** Rust info 事件全量（runSetup 的 displays/HID/features 源）。 */
     private var rustInfoEvent: org.json.JSONObject? = null
@@ -372,6 +374,12 @@ class AirPlayLink(
         client.soTimeout = 10_000
         val input = client.getInputStream()
         val output = client.getOutputStream()
+        val infoTrace =
+            if (BuildConfig.DEBUG) {
+                AirPlaySetupTrace("/info response", false, { _, _, _ -> null }, log)
+            } else {
+                null
+            }
 
         fun drainAndWrite() {
             // 泵出站 = 裸 RTSP 字节（Rust 已组好），直写 socket 不走 post() 的
@@ -446,6 +454,7 @@ class AirPlayLink(
                 log("AIRPLAY: 配对连接被对端关闭")
                 return "{\"op\":\"pairFail\"}"
             }
+            infoTrace?.accept(buf, n)
             val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n)) ?: continue
             if (event.isEmpty()) continue
             log("AIRPLAY: pump ev=$event")
@@ -489,6 +498,9 @@ class AirPlayLink(
                         setupReceiverIdentity?.let { saveReceiverIdentity(it) }
                     }
                     val write = hexToBytes(json.getString("writeKey")) ?: ByteArray(0)
+                    if (BuildConfig.DEBUG) {
+                        setupTraceReadKey = hexToBytes(json.optString("readKey"))?.takeIf { it.size == 32 }
+                    }
                     // §10.53：X25519 共享密钥原文（事件通道密钥派生的 ikm——
                     // Rust Done 交付；此前空数组 → Kotlin 事件加密密钥错 → 接收端
                     // BAD_DECRYPT，真机 22:04:46 实证）
@@ -829,6 +841,7 @@ class AirPlayLink(
         iapLink = null
         val h = controlSessionHandle
         controlSessionHandle = 0L
+        setupTraceReadKey = null
         if (sessionPumpHandle == h) sessionPumpHandle = 0L
         if (h != 0L) NativeBridge.nativeAirplayDestroy(h)
     }
@@ -1267,6 +1280,10 @@ class AirPlayLink(
         val sock = socket ?: return "{\"op\":\"setupFail\"}"
         val input = sock.getInputStream()
         val output = sock.getOutputStream()
+        val traceReadKey = setupTraceReadKey
+        setupTraceReadKey = null
+        val requestTrace = createSetupTrace("Session SETUP request", lastKeys?.phoneWriteKey)
+        val responseTrace = createSetupTrace("Session SETUP response", traceReadKey)
 
         fun drain() {
             NativeBridge.nativeAirplayTakeOutbound(handle)?.let { bytes ->
@@ -1274,6 +1291,7 @@ class AirPlayLink(
                     output.write(bytes)
                     output.flush()
                 }
+                requestTrace?.accept(bytes)
             }
         }
         // info 顺序已下沉 Rust：Stage2StartTransaction 先 ensureInfoFetched
@@ -1313,6 +1331,7 @@ class AirPlayLink(
                     return "{\"op\":\"setupFail\"}"
                 }
             if (n < 0) return "{\"op\":\"setupFail\"}"
+            responseTrace?.accept(buf, n)
             val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n)) ?: continue
             drain()
             if (event.isEmpty()) continue
@@ -1410,6 +1429,21 @@ class AirPlayLink(
         }
         log("AIRPLAY: 连接序超时")
         return "{\"op\":\"setupFail\"}"
+    }
+
+    // Pair-Verify starts a fresh control cipher in each direction. The observer
+    // reads the first message without consuming any of the native session state.
+    private fun createSetupTrace(
+        label: String,
+        key: ByteArray?,
+    ): AirPlaySetupTrace? {
+        if (!BuildConfig.DEBUG || key?.size != 32) return null
+        return AirPlaySetupTrace(
+            label,
+            true,
+            { nonce, aad, sealed -> NativeBridge.nativeAirplayChachaOpen(key, nonce, aad, sealed) },
+            log,
+        )
     }
 
     /** SetupInfo 装配（controlSetup 端口域 + info displays——宿主数据面消费）。 */
@@ -2302,16 +2336,34 @@ class AirPlayLink(
         val mac = DeviceIdentity.cachedBluetoothMac() ?: "02:00:00:00:00:00"
         val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "iPhone"
         val name = context?.let { DeviceIdentity.deviceName(it) } ?: model
+        val platformIdentity = AirPlaySetupIdentity(Build.DISPLAY.orEmpty(), Build.VERSION.RELEASE.orEmpty(), model, name)
+        val identity =
+            if (BuildConfig.DEBUG) {
+                val getter =
+                    runCatching {
+                        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+                    }.getOrNull()
+                platformIdentity
+                    .forDebugSetup { key ->
+                        runCatching { getter?.invoke(null, key) as? String }.getOrNull()
+                    }.also {
+                        log(
+                            "AIRPLAY: Session SETUP identity: model=${it.model} name=${it.name} osVersion=${it.osVersion} osBuildVersion=${it.osBuildVersion}",
+                        )
+                    }
+            } else {
+                platformIdentity
+            }
         NativeBridge.nativeAirplaySetIdentityEx(
             handle,
             mac.toByteArray(),
             mac.toByteArray(),
-            model.toByteArray(),
-            name.toByteArray(),
-            (Build.DISPLAY ?: "").toByteArray(),
+            identity.model.toByteArray(),
+            identity.name.toByteArray(),
+            identity.osBuildVersion.toByteArray(),
             bootUuid.toByteArray(),
             "iOS".toByteArray(),
-            (Build.VERSION.RELEASE ?: "").toByteArray(),
+            identity.osVersion.toByteArray(),
         )
         val stored = storedReceiverIdentity ?: loadReceiverIdentity().also { storedReceiverIdentity = it }
         stored?.publicKey?.takeIf { it.size == 32 }?.let {
