@@ -68,7 +68,7 @@ class DockActivity : AppCompatActivity() {
                 clockView?.text =
                     android.text.format.DateFormat
                         .format("HH:mm", System.currentTimeMillis())
-                clockView?.let { fitClockText(it) }
+                fitDockTexts()
                 val now = System.currentTimeMillis()
                 clockHandler.postDelayed(this, 60_000L - now % 60_000L + 80L)
             }
@@ -139,7 +139,7 @@ class DockActivity : AppCompatActivity() {
         // 不生效，仍需布局完成后按实测宽度手工缩钟表——见 fitClockText；13/22 为原型值）
         clockView?.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 22f * designScale)
         batteryText?.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 13f * designScale)
-        clockView?.post { fitClockText(clockView!!) }
+        clockView?.post { fitDockTexts() }
         setupWallpaper()
         // 注册变更通知 + 立即对账一次（兜底注册前发生的更换——事件不补发）
         WallpaperStore
@@ -254,8 +254,8 @@ class DockActivity : AppCompatActivity() {
         }
     }
 
-    /** 逐级缩小字号直至文本宽度放得下（实现见 ThemedViews.fitClockText，与预览测试共用）。 */
-    private fun fitClockText(view: TextView) = ThemedViews.fitClockText(view, designScale)
+    /** 时钟/电量字号适配（实现见 ThemedViews.fitDockTexts，与预览测试共用）。 */
+    private fun fitDockTexts() = ThemedViews.fitDockTexts(clockView, batteryText, designScale, appliedTheme)
 
     /**
      * 主题着色（时钟/电量/分隔线/回桌面焦点 + 图标焦点 + 电量条色）。
@@ -267,6 +267,7 @@ class DockActivity : AppCompatActivity() {
         appliedTheme = theme
         val root = findViewById<View>(android.R.id.content) ?: return
         ThemedViews.applyDock(root, theme)
+        clockView?.post { fitDockTexts() }
         // 电量条颜色：读 sticky 电量广播重绘；图标焦点：强制重建
         updateBattery(runCatching { registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull())
         lastRendered = emptyList()
@@ -284,6 +285,7 @@ class DockActivity : AppCompatActivity() {
                 status == BatteryManager.BATTERY_STATUS_FULL
         runOnUiThread {
             batteryText?.text = (if (charging) "⚡" else "") + "$percent%"
+            batteryText?.post { fitDockTexts() }
             val bar = batteryBar
             val fill = batteryFill
             if (bar != null && fill != null) {

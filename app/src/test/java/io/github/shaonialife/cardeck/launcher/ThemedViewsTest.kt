@@ -49,7 +49,8 @@ class ThemedViewsTest {
 
         ThemedViews.applyDock(root, LauncherTheme.BMW_ID6)
         assertEquals(0xFFFFFFFF.toInt(), clock.currentTextColor)
-        assertEquals(0xFFA8ABB0.toInt(), battery.currentTextColor)
+        // 车内反馈（2026-11-28）：电量百分比看不清 → BMW 下电量文字用主文字色（白）
+        assertEquals(0xFFFFFFFF.toInt(), battery.currentTextColor)
         assertEquals(0xFF5A5D62.toInt(), bgColor(bar))
         assertEquals(0xFF5A5D62.toInt(), bgColor(divider))
         assertNotNull(home.foreground)

@@ -221,8 +221,17 @@ class ThemePreviewTest {
             (dockRoot.findViewById<View>(R.id.dockBatteryFill).layoutParams as FrameLayout.LayoutParams).apply {
                 this.width = (bar.width * 78 / 100).coerceAtLeast((3 * dm.density).toInt())
             }
-        ThemedViews.fitClockText(clock, designScale)
+        ThemedViews.fitDockTexts(clock, battery, designScale, theme)
         layoutExactly(dockRoot, dockPx, height)
+        if (palette != null) {
+            // 车内反馈：BMW 窄 dock 时钟铺满可用宽度（不截断）、电量可读
+            val avail = clock.width - clock.paddingLeft - clock.paddingRight
+            val clockW = clock.paint.measureText(clock.text.toString())
+            assertTrue("BMW 时钟应铺满 dock（$clockW / $avail）", clockW >= avail * 0.85f && clockW <= avail)
+            val batteryAvail = battery.width - battery.paddingLeft - battery.paddingRight
+            assertTrue("BMW 电量字号可读：${battery.textSize}", battery.textSize >= 12f)
+            assertTrue("BMW 电量不截断", battery.paint.measureText(battery.text.toString()) <= batteryAvail)
+        }
         // 窗口裁剪：真机上 dock 虚拟屏只有 dockPx 宽；离屏 draw 不会按根视图裁剪
         canvas.save()
         canvas.clipRect(0, 0, dockPx, height)
