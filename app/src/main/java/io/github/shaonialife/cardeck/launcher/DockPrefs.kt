@@ -30,11 +30,15 @@ object DockPrefs {
     const val WIDTH_STEP = 5
     const val WIDTH_DEFAULT = 100
 
-    fun widthPercent(context: Context): Int =
-        context
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_WIDTH, WIDTH_DEFAULT)
-            .coerceIn(WIDTH_MIN, WIDTH_MAX)
+    /**
+     * 生效宽度：用户保存过则用保存值；未保存时默认随主题（标准 100 / BMW ID6 70，
+     * 见 [effectiveDockWidth]）。切换主题从不写入本键。
+     */
+    fun widthPercent(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = if (prefs.contains(KEY_WIDTH)) prefs.getInt(KEY_WIDTH, WIDTH_DEFAULT) else null
+        return effectiveDockWidth(saved, LauncherTheme.current(context))
+    }
 
     fun setWidthPercent(
         context: Context,
@@ -81,6 +85,9 @@ object DockPrefs {
         prefs(context).edit().putInt(KEY_BLUR, value.coerceIn(0, 100)).apply()
         notifyListeners()
     }
+
+    /** 外部触发重绘（主题切换等非本对象字段的外观变化）。 */
+    fun notifyChanged() = notifyListeners()
 
     private fun notifyListeners() {
         listeners.forEach { runCatching { it() } }
