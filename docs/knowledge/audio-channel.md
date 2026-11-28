@@ -14,9 +14,11 @@
   AIDL 回传（`startSubmixAudio(sampleRate)`/`stopSubmixAudio()`），应用侧从管道读满
   帧喂既有 RTP 管线。**静音原理 = submix 输入激活时 AudioPolicy 把媒体策略整体路由
   走——手机本地自然静音、音量条不动**（与「音量置零」有本质区别：置零只压播放端，
-  路由换整条策略）。要点：① shell uid 持 CAPTURE_AUDIO_OUTPUT，无需 MediaProjection
+  路由换整条策略）。要点：① shell uid 持 CAPTURE_AUDIO_OUTPUT，root 亦有系统采集权限，无需 MediaProjection
   （视频镜像的投影授权照旧）；② `AudioRecord.Builder.setContext` 是 hidden API，
-  反射带 AttributionContext 包装（`AttributionContext`，与 VDM 共用），失败仅降级；
+  反射带音频专用 `AudioAttributionContext`（实际 UID、显式 PID，root/root 或 shell/com.android.shell，
+  deviceId=0），不再与 VDM 共用；失败必须报错，由 `startSubmixAudio` 清理并返回 null，
+  应用侧沿用现有 PlaybackCapture 回退；
   ③ 泵线程写管道失败（应用断开/崩溃）即自愈关闭采集——媒体路由随之恢复，不留孤儿
   （否则 submix 挂着手机媒体全程静音）；④ 采样率随 SETUP 协商值（48k/44.1k）；
   ⑤ 通话（STRATEGY_PHONE）不受路由影响，导航播报随媒体一并路由；⑥ 收口两端：
@@ -53,3 +55,47 @@
   feedback sampleTime 按实时流逝，我方暂停限流（1/10 速）使 ts 落后其相位数百秒
   （日志「车机缓冲≈-462289ms」）；调试开关 `audio_pause_throttle=0`、
   `audio_ts_base=phase`、`audio_phase_lead_ms`（`DebugAudioSettings`）。
+
+- **Spotify / Root-SUBMIX: Audio-Attribution (2026-11-28)**:
+  - Spotify erlaubt Aufnahme im Manifest, setzt aber effektiv native Track-Flags
+    `0x600` = `DEEP_BUFFER 0x200 | NO_MEDIA_PROJECTION 0x400`.
+    YouTube: `0xa00` = `DEEP_BUFFER | MUTE_HAPTIC 0x800`, ohne Capture-Sperre.
+    `NO_SYSTEM_CAPTURE 0x1000` ist bei Spotify nicht gesetzt. Der Spotify-Track
+    läuft als PCM_FLOAT/44100 über deep_buffer (nicht MMAP/offload), ohne DAP
+    Secondary Output; YouTube hat den Capture-Secondary-Output.
+    Beleg im übergeordneten CarPlay-Projekt:
+    `logs/2026-11-28_8t-airplay-identity-backup/spotify-audio-policy.txt:1387–1406`.
+  - AOSP/LineageOS-24-Quellen:
+    [audio.h:110–113](https://github.com/LineageOS/android_system_media/blob/lineage-24.0/audio/include/system/audio.h#L110-L113)
+    definiert die Bits;
+    [AudioPolicyMix.cpp:433–451](https://github.com/LineageOS/android_frameworks_av/blob/lineage-24.0/services/audiopolicy/common/managerdefinitions/src/AudioPolicyMix.cpp#L433-L451)
+    lehnt NO_MEDIA_PROJECTION für gewöhnlichen MediaProjection-Loopback ab;
+    [AAudioUtilities.cpp:330–337](https://github.com/LineageOS/android_frameworks_av/blob/lineage-24.0/media/libaaudio/src/utility/AAudioUtilities.cpp#L330-L337)
+    setzt dieses Bit für ALLOW_CAPTURE_BY_SYSTEM. Manifest-Freigabe allein
+    überschreibt keine restriktivere effektive Capture-Policy.
+  - Alter Root-Service: AudioRecord-Erzeugung scheiterte mit nativem
+    `-1/PERMISSION_DENIED`, source REMOTE_SUBMIX, PCM16/44100
+    (`audio-media-metrics.txt:2276` im selben Logordner). Daraus folgt nicht,
+    dass Root grundsätzlich Systemaudio nicht aufnehmen darf.
+  - Isolierte Standalone-Probe: alle sechs Läufe erfolgreich (Root→Root,
+    Root→Shell mit expliziter eigener PID, echte Shell→Shell; jeweils
+    48000/44100 Hz). Root/root bei 44100: state=1, 174962 Samples,
+    159488 nichtnull, Peak 586, RELEASED. Gerätedateien:
+    `logs/2026-11-28_8t-submix-probe/{root-root,root-shell,shell-shell}-{48000,44100}.txt`.
+    Root lief in `u:r:magisk:s0`. MediaProjection blieb erhalten; keine
+    Display-/VDM-/Shizuku-Prozesse wurden verändert. Ein Shell-Helper ist daher
+    nicht erforderlich, um den geprüften Capture-Weg umzusetzen.
+  - Direkter System-SUBMIX braucht hier effektive Medienlautstärke >0:
+    Shell-scrcpy nahm Spotify bei Volume 1 auf (Peak −35,9 dB), bei Volume 0 nur
+    Stille. `cmd media_session volume --set 4` blieb wirkungslos (Readback 0);
+    eine echte Lautstärketaste setzte 1. Submix darf **nicht** `mutePhoneMedia()`
+    aufrufen; Lautsprecher-Stummschaltung erfolgt durch Routing. Den bestehenden
+    PlaybackCapture-Pfad samt Volume-Restore unverändert lassen.
+  - Minimaler Produktfix: ausschließlich AudioRecord-Context durch den getesteten
+    Audio-Context mit tatsächlicher UID, konsistentem Paket, expliziter PID und
+    Device-ID 0 ersetzen. Fehler beim Context-Setzen nicht verschlucken.
+    Shared `AttributionContext`, VDM und Displaycode bleiben unverändert.
+    Die Probe isoliert nicht, welches einzelne Context-Feld den alten Fehler
+    verursachte. Der Fix im laufenden `car_input`, Spotify/YouTube, Routing und
+    Fallback müssen nach freigegebener Installation am Gerät geprüft werden.
+    A/V-Latenz und RTP-Drift sind dadurch nicht behoben oder getestet.
