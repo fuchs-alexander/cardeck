@@ -161,7 +161,7 @@ class ThemePreviewTest {
                 "Einstellungen" to null,
                 "Maps" to 0xFF4285F4.toInt(),
                 "Spotify" to 0xFF1DB954.toInt(),
-                "SmartTube" to 0xFF8E24AA.toInt(),
+                "YouTube" to 0xFFEEEEEE.toInt(),
             )
         tiles.forEachIndexed { index, (label, color) ->
             val cell = LayoutInflater.from(gridCtx).inflate(R.layout.item_app_cell, row, false)

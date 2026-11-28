@@ -10,13 +10,13 @@ import org.junit.Test
  *  - 只追加、不删除桌面已有项；未安装的应用不写入；
  *  - 默认地图仅在 Maps 已安装且（未手动设置 或 手动设置的应用已卸载）时设置；
  *    另有可用的手动地图 → 不替换，只报告；
- *  - SmartTube 按候选表顺序取第一个已安装者。
+ *  - 视频入口为 YouTube（Morphe 版 app.morphe.android.youtube），SmartTube 不再收录。
  * component 用字符串替身（单测环境 ComponentName 为空桩）。
  */
 class QuickAccessTest {
     private val maps = "com.google.android.apps.maps/com.google.android.maps.MapsActivity"
     private val spotify = "com.spotify.music/com.spotify.music.MainActivity"
-    private val tubeStable = "org.smarttube.stable/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity"
+    private val youtube = "app.morphe.android.youtube/com.google.android.youtube.app.honeycomb.Shell\$HomeActivity"
     private val tubeFdroid = "app.smarttube.fdroid/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity"
 
     private fun installed(vararg components: String): Map<String, String?> {
@@ -25,10 +25,11 @@ class QuickAccessTest {
     }
 
     @Test
-    fun smartTubeCandidatesInOrder() {
+    fun youtubeMorpheIsTheVideoTarget() {
+        assertEquals(listOf("app.morphe.android.youtube"), QuickAccess.YOUTUBE_PACKAGES)
         assertEquals(
-            listOf("app.smarttube.fdroid", "org.smarttube.stable", "org.smarttube.beta"),
-            QuickAccess.SMARTTUBE_PACKAGES,
+            listOf("Google Maps", "Spotify", "YouTube"),
+            QuickAccess.TARGETS.map { it.first },
         )
     }
 
@@ -36,14 +37,14 @@ class QuickAccessTest {
     fun allInstalledNothingSetAddsAllAndSetsMaps() {
         val plan =
             planQuickAccess(
-                installed = installed(maps, spotify, tubeStable),
+                installed = installed(maps, spotify, youtube),
                 currentDesktopSelection = setOf("com.autonavi.minimap/.Main"),
                 manualMap = null,
                 manualMapResolvable = false,
             )
-        assertEquals(setOf("com.autonavi.minimap/.Main", maps, spotify, tubeStable), plan.selection)
+        assertEquals(setOf("com.autonavi.minimap/.Main", maps, spotify, youtube), plan.selection)
         assertEquals(QuickAccess.MAPS_PACKAGE, plan.setDefaultMap)
-        assertEquals(listOf("Google Maps", "Spotify", "SmartTube"), plan.applied)
+        assertEquals(listOf("Google Maps", "Spotify", "YouTube"), plan.applied)
         assertTrue(plan.missing.isEmpty())
         assertNull(plan.keptMap)
     }
@@ -59,36 +60,37 @@ class QuickAccessTest {
             )
         assertEquals(setOf(maps, spotify), plan.selection)
         assertEquals(listOf("Google Maps", "Spotify"), plan.applied)
-        assertEquals(listOf("SmartTube"), plan.missing)
+        assertEquals(listOf("YouTube"), plan.missing)
     }
 
+    /** SmartTube（任一包名）不再是快捷入口：装了也不写入、不报缺失。 */
     @Test
-    fun smartTubePicksFirstInstalledCandidate() {
+    fun smartTubeIsNoLongerATarget() {
+        listOf("app.smarttube.fdroid", "org.smarttube.stable", "org.smarttube.beta").forEach {
+            assertTrue(it !in QuickAccess.allCandidatePackages())
+        }
         val plan =
             planQuickAccess(
-                installed = installed(tubeFdroid, tubeStable),
+                installed = installed(tubeFdroid) + ("app.smarttube.fdroid" to tubeFdroid),
                 currentDesktopSelection = emptySet(),
                 manualMap = null,
                 manualMapResolvable = false,
             )
-        // 两个都装：F-Droid 版优先（用户实际安装的版本）
-        assertEquals(setOf(tubeFdroid), plan.selection)
-        val onlyStable =
-            planQuickAccess(
-                installed = installed(tubeStable),
-                currentDesktopSelection = emptySet(),
-                manualMap = null,
-                manualMapResolvable = false,
-            )
-        assertEquals(setOf(tubeStable), onlyStable.selection)
+        assertTrue(plan.selection.isEmpty())
+        assertEquals(listOf("Google Maps", "Spotify", "YouTube"), plan.missing)
     }
 
-    /** 旧包名（已废弃）不在候选表内：装了也不识别。 */
+    /** 已有的 SmartTube 桌面项（旧版写入）保留：只追加、不删除。 */
     @Test
-    fun legacySmartTubePackagesAreIgnored() {
-        val legacy =
-            listOf("com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv")
-        legacy.forEach { assertTrue(it !in QuickAccess.allCandidatePackages()) }
+    fun existingSmartTubeFavoriteIsKept() {
+        val plan =
+            planQuickAccess(
+                installed = installed(youtube),
+                currentDesktopSelection = setOf(tubeFdroid),
+                manualMap = null,
+                manualMapResolvable = false,
+            )
+        assertEquals(setOf(tubeFdroid, youtube), plan.selection)
     }
 
     @Test
@@ -155,6 +157,6 @@ class QuickAccessTest {
                 manualMapResolvable = false,
             )
         assertNull(plan.setDefaultMap)
-        assertEquals(listOf("Google Maps", "SmartTube"), plan.missing)
+        assertEquals(listOf("Google Maps", "YouTube"), plan.missing)
     }
 }
