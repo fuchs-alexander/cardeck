@@ -67,3 +67,29 @@ class PhoneScreenPolicyTest {
         assertTrue(PhoneScreenPolicy.shouldWatchdogKick(displayGroupId = null))
     }
 }
+
+class PanelTouchPolicyTest {
+    @Test
+    fun headlessLock_ignoresTouchWhilePanelOff() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.IGNORE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = true, headlessLock = true),
+        )
+    }
+
+    @Test
+    fun withoutHeadlessLock_touchWakesPanel() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.WAKE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = true, headlessLock = false),
+        )
+    }
+
+    @Test
+    fun panelOn_touchIsNormalInteraction() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.WAKE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = false, headlessLock = true),
+        )
+    }
+}

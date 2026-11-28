@@ -54,5 +54,18 @@ object PhoneScreenPolicy {
      */
     fun shouldWatchdogKick(displayGroupId: Int?): Boolean = displayGroupId != DEFAULT_DISPLAY_GROUP
 
+    enum class PanelTouch { WAKE, IGNORE }
+
+    /**
+     * Touch auf dem Handy-Panel: Im kopflosen Modus (Handy in der Schublade) weckt ein Touch das
+     * abgeschaltete Panel NICHT – der Dim-Vorhang schluckt ihn (keine Fehl-Touches in Apps).
+     * Ausweg: Ein/Aus-Taste (SCREEN_OFF hebt die Sperre auf, zweiter Druck schaltet normal ein)
+     * oder Sitzungsende.
+     */
+    fun panelTouch(
+        panelOffByUs: Boolean,
+        headlessLock: Boolean,
+    ): PanelTouch = if (panelOffByUs && headlessLock) PanelTouch.IGNORE else PanelTouch.WAKE
+
     const val DEFAULT_DISPLAY_GROUP = 0
 }

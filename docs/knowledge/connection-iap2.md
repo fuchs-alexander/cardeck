@@ -480,3 +480,11 @@
   只靠长度会把 telephony 的 usage 0xB3 当成「快进」误发。描述符缺失时才回退长度判据。
   ③ 判定实现均有单测钉死语义（`ConsumerKeysTest` / `TouchReportsTest`，含奥迪与
   DiPlay 两套真实描述符），改这些解析器先看测试。
+- **无头运行（手机放抽屉）的连接健壮性**（2026-11-28）：① 下车判定加 10s 宽限期
+  （`AutoStopPolicy.beginStopGrace/shouldStopAfterGrace/onAclConnected`）：CarPlay 建立后
+  ACL 断开不立即收摊，宽限期内车机 ACL 重新连入或开始新一轮连接即作废（HFP/ACL 抖动 ≠ 下车）；
+  建立前的 ACL 断开仍按 #38 忽略。② 上车自动启动先等 Shizuku 就绪（`ShizukuWait`，最多 60s，
+  仅 NOT_RUNNING 时等）：开机后 ACL 广播可能早于 Magisk 自启的 Shizuku，缺 Shizuku 时车机黑屏。
+  ③ 开机自启：无需 BOOT_COMPLETED——ACL_CONNECTED 静态接收器会冷启动进程；但非 directBootAware，
+  有锁屏密码的手机开机后**首次解锁前**不会自动连接（CE 存储未解锁）；无锁屏（OnePlus 8T 测试机）
+  开机即解锁，不受影响。

@@ -654,3 +654,7 @@
   `watchdogStarted` 曾声明在后 → init 中 NPE、display 电源看门狗从未启动（carinput_svc.log
   「看门狗启动失败…AtomicBoolean.compareAndSet…null」）。改为 companion；看门狗线程取
   `shellContext`（lazy，声明在 init 之后）改到首轮轮询时再取。
+- **无头锁：面板断电时触摸不唤醒**（2026-11-28）：虚拟屏落默认显示组 0（强制无头）时
+  `ScreenDimmer.headlessLock=true`：暗幕吞掉面板触摸、不恢复供电（`PhoneScreenPolicy.panelTouch`）。
+  **安全出口**：按电源键（SCREEN_OFF 清锁；第一下系统真休眠——组 0 下车机画面暂停，第二下正常亮屏，
+  之后触摸/画面恢复正常）或会话结束（`setSessionActive(false)`/`exitPanelOff` 清锁并恢复面板）。

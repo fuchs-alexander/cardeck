@@ -95,6 +95,7 @@ object ScreenDimmer {
             Log.i("CarPlaySender", "DIMMER: 会话开始——常亮/自动暗幕生效（${IDLE_TIMEOUT_MS / 1000}s 无操作后变暗）")
         } else {
             h?.removeCallbacks(showRunnable)
+            headlessLock = false
             // 会话结束时如果暗幕正盖着（车机自己断开），立即撤掉，让用户看到手机正常界面
             h?.post { hideDim() }
             restorePanelIfNeeded()
@@ -206,9 +207,19 @@ object ScreenDimmer {
         h.post { showDim(force = true) }
     }
 
+    /**
+     * 无头锁（手机放抽屉）：面板由我们断电时，触摸**不**唤醒、暗幕吞掉触摸（防误触）。
+     * 安全出口：电源键（SCREEN_OFF 清锁，第二次按下正常亮屏）或会话结束。
+     */
+    @Volatile
+    var headlessLock: Boolean = false
+
     /** 物理触摸（任意 app/界面）或暗幕点击时调用：重置自动暗幕计时。 */
     fun onUserInteraction() {
         val h = handler ?: return
+        if (PhoneScreenPolicy.panelTouch(panelOffByUs, headlessLock) == PhoneScreenPolicy.PanelTouch.IGNORE) {
+            return
+        }
         if (panelOffByUs) {
             // 真·假息屏下的唤醒：先把面板电供上，再走暗幕移除（否则用户看到的是黑屏）
             restorePanelIfNeeded()
@@ -345,6 +356,7 @@ object ScreenDimmer {
      */
     fun exitPanelOff() {
         val h = handler ?: return
+        headlessLock = false
         panelOffByUs = false
         h.post {
             if (dimShown) hideDim()
@@ -369,6 +381,11 @@ object ScreenDimmer {
                 ) {
                     when (intent.action) {
                         Intent.ACTION_SCREEN_OFF -> {
+                            // 电源键 = 无头锁的安全出口：之后按普通手机行为亮屏/触摸
+                            if (headlessLock) {
+                                headlessLock = false
+                                Log.i(TAG, "电源键——无头锁已解除")
+                            }
                             if (panelOffByUs) {
                                 panelOffByUs = false
                                 Log.i(TAG, "系统真休眠——面板交还系统电源管理（假息屏标记已清）")
