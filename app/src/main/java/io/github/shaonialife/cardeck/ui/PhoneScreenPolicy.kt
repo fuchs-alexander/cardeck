@@ -18,6 +18,8 @@ object PhoneScreenPolicy {
         val panelOff: Boolean,
         /** true = von der Displaygruppen-Erkennung erzwungen, nicht von den Nutzer-Einstellungen. */
         val forced: Boolean,
+        /** Touch auf dem abgeschalteten Panel ignorieren (Gruppe 0 = kopfloser Betrieb, unabhängig von den Prefs). */
+        val headlessLock: Boolean = false,
     )
 
     private val displayInfoRegex =
@@ -42,7 +44,7 @@ object PhoneScreenPolicy {
         inDefaultGroup: Boolean?,
     ): Plan =
         if (inDefaultGroup == true) {
-            Plan(stayAwake = true, panelOff = true, forced = !(alwaysOnPref && screenOffPref))
+            Plan(stayAwake = true, panelOff = true, forced = !(alwaysOnPref && screenOffPref), headlessLock = true)
         } else {
             Plan(stayAwake = alwaysOnPref, panelOff = screenOffPref, forced = false)
         }

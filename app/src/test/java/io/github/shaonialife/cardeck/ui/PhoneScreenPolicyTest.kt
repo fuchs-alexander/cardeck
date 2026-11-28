@@ -110,3 +110,20 @@ class CarSideEndPolicyTest {
         org.junit.Assert.assertTrue(PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = false))
     }
 }
+
+/** 8T f8f8823 23:55:30: beide Prefs an → forced=false → Touch-Sperre wurde nie gesetzt. */
+class HeadlessLockPlanTest {
+    @Test
+    fun defaultGroupLocksTouchEvenWhenPrefsAlreadyOn() {
+        val plan = PhoneScreenPolicy.plan(alwaysOnPref = true, screenOffPref = true, inDefaultGroup = true)
+        org.junit.Assert.assertFalse(plan.forced)
+        org.junit.Assert.assertTrue(plan.headlessLock)
+    }
+
+    @Test
+    fun ownGroupOrUnknownNeverLocks() {
+        for (g in listOf(false, null)) {
+            org.junit.Assert.assertFalse(PhoneScreenPolicy.plan(true, true, g).headlessLock)
+        }
+    }
+}
