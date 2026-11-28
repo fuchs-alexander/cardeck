@@ -29,6 +29,8 @@ import java.net.DatagramSocket
  */
 class TimingServer(
     private val log: (String) -> Unit = {},
+    /** Epoche für die Antworten (Unix-Sekunden am Uptime-Nullpunkt, siehe [TimingEpoch]). */
+    private val epochSecsUnix: () -> Long = { System.currentTimeMillis() / 1000L },
 ) {
     private var socket: DatagramSocket? = null
     private var thread: Thread? = null
@@ -97,7 +99,7 @@ class TimingServer(
                     request,
                     arrivalNanos,
                     System.nanoTime(),
-                    System.currentTimeMillis() / 1000L,
+                    epochSecsUnix(),
                 )
             if (response == null) {
                 unexpected++
@@ -107,6 +109,7 @@ class TimingServer(
                 continue
             }
             syncRequests++
+            if (syncRequests == 1L) log("TIMING: Antwort-Epoche (Unix-s am Uptime-Nullpunkt)=${epochSecsUnix()}")
             val now = System.currentTimeMillis()
             if (syncRequests <= 3 || now - lastSyncLogAt >= 30_000L) {
                 lastSyncLogAt = now

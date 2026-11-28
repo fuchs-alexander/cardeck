@@ -44,3 +44,12 @@
   诊断三件套（无声时按序看）：`AUDIO: 采集样本 非零X% 峰值=N`（0%=没采到：应用禁止
   捕获或音频走了蓝牙）、`音频协商 → audioType=?`（选错通路）、车机 `/feedback` 里该
   connId 的 sampleTime 是否推进。
+- **timing 应答纪元必须恒定（2026-11-28 BMW G11 NBT EVO 定谳）**：`TimingServer` 曾每次
+  应答传 `System.currentTimeMillis()/1000` 作 epoch，而 Rust 按「秒 = upTicks/tps + epoch」
+  再加 uptime → 应答时钟 = 2×Unix − 开机时刻，**以 2 倍速流逝**。BMW /feedback 证据：
+  `timestamp` 391s 墙钟内走 782s、`sr≈22050`（应为 44100）。修复 = epoch 取会话锚
+  `ntpEpochAnchorSecs − NTP_EPOCH_OFFSET`（与 0xD4 同步包同基，`TimingEpoch`）；
+  调试版 `debug.cardeck.timing_epoch=legacy` 可回旧行为做 A/B。同轮另见：BMW 的
+  feedback sampleTime 按实时流逝，我方暂停限流（1/10 速）使 ts 落后其相位数百秒
+  （日志「车机缓冲≈-462289ms」）；调试开关 `audio_pause_throttle=0`、
+  `audio_ts_base=phase`、`audio_phase_lead_ms`（`DebugAudioSettings`）。

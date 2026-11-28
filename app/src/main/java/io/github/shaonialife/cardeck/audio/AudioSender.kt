@@ -71,8 +71,17 @@ class AudioSender(
      * 排播引擎对不上帧不播（2026-11-13 真车无声根因）。
      */
     private val phaseTsProvider: () -> Long = { 0L },
+    /** Debug-Experimente (Release: null = Standardverhalten). */
+    private val debugSettings: DebugAudioSettings? = DebugAudioSettings.read(),
 ) {
     companion object {
+        /** Start-ts im Modus [AudioTsBase.PHASE]: sampleTime des Autos + Vorlauf (0 = kein Anker). */
+        internal fun phaseStartTs(
+            phase: Long,
+            leadMs: Int,
+            sampleRate: Int,
+        ): Long = if (phase <= 0L) 0L else phase + leadMs.toLong() * sampleRate / 1000L
+
         const val CHANNELS = 2
 
         /**
@@ -276,6 +285,11 @@ class AudioSender(
 
     /** 相位锚可用性只记录一次（诊断；**不影响 ts**——ts 零基自增）。 */
     @Volatile private var phaseAnchorChecked = false
+
+    /** RTP-ts minus Erfassungsindex (≠ 0 nur bei [AudioTsBase.PHASE]); für Sync-Anker. */
+    @Volatile private var tsOffset = 0L
+
+    private val pauseThrottleEnabled = debugSettings?.pauseThrottle ?: true
 
     /** 距上次发包时刻毫秒钟（fw: sendOne 块流对象 +0x208 同构——每包更新）。 */
     private var lastPacketAt = 0L
@@ -547,6 +561,8 @@ class AudioSender(
                     },
             )
 
+            applyDebugTsBase()
+
             // 同步包线程先起：锚点越早建立，接收端越早能排播
             startSyncLoop()
 
@@ -651,6 +667,25 @@ class AudioSender(
         return builder.build()
     }
 
+    /** Debug: ts-Basis vor dem ersten Paket und Sync-Paket festlegen (nur Debug-Build). */
+    private fun applyDebugTsBase() {
+        val settings = debugSettings ?: return
+        log(
+            "AUDIO: Debug ts_base=${settings.tsBase} lead=${settings.phaseLeadMs}ms " +
+                "pause_throttle=${settings.pauseThrottle} timing_epoch=${settings.timingEpoch}",
+        )
+        if (settings.tsBase != AudioTsBase.PHASE || sequence != 0) return
+        val phase = phaseTsProvider()
+        if (phase <= 0L) {
+            log("AUDIO: Debug ts_base=phase, aber noch kein Phasenanker → ts bleibt nullbasiert")
+            return
+        }
+        val start = phaseStartTs(phase, settings.phaseLeadMs, sampleRate)
+        tsOffset = start - timestamp
+        timestamp = start
+        log("AUDIO: Debug ts_base=phase → Start-ts=$start（Phase $phase + ${settings.phaseLeadMs}ms）")
+    }
+
     // ---- 音频同步包（RTP 时间戳 ↔ NTP，每秒一个） ----
 
     private fun startSyncLoop() {
@@ -693,7 +728,7 @@ class AudioSender(
                             val next = timestamp
                             val current = (next - samplesPerPacket).coerceAtLeast(0L)
                             val anchorNanos =
-                                captureTimeOf(next)
+                                captureTimeOf(next - tsOffset)
                                     ?: paceAnchorNanosOf(
                                         next,
                                         lastSentTs,
@@ -1010,7 +1045,7 @@ class AudioSender(
             // 判定）下 pacer 时间表**降速 10 倍**（每 10 tick 发 1 静音包
             // 维持链路活性，ts 慢 10 倍）——恢复时 ts 天然贴近车机排播点，
             // 零空洞零掏洞。真 iPhone 暂停 = 停流，降速 10 倍 = 平台面近似。
-            if (inSilentPause) {
+            if (inSilentPause && pauseThrottleEnabled) {
                 pauseThrottleTick = (pauseThrottleTick + 1) % PAUSE_THROTTLE_DENOM
                 if (pauseThrottleTick != 0) {
                     // 降速跳拍：不发包不推 ts,时间表照走（节拍本身冻结）
@@ -1160,7 +1195,7 @@ class AudioSender(
             phaseAnchorChecked = true
             // 仅记录一次锚可用性（诊断用，不改变 ts）
             val anchored = phaseTsProvider()
-            if (anchored > 0) {
+            if (anchored > 0 && tsOffset == 0L) {
                 log("AUDIO: 车机相位锚可用（$anchored）但**不采用**——ts 按 0.1.10 有声形态零基自增（首包 ts=0）")
             }
         }

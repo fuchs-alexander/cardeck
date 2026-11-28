@@ -12,7 +12,7 @@ internal class DebugVideoSettings private constructor(
     fun geometry(
         reportedWidth: Int,
         reportedHeight: Int,
-    ): Pair<Int, Int> = size ?: if (reportedWidth > 0 && reportedHeight > 0) reportedWidth to reportedHeight else 1440 to 540
+    ): Pair<Int, Int> = size ?: if (reportedWidth > 0 && reportedHeight > 0) reportedWidth to reportedHeight else 800 to 480
 
     companion object {
         fun read(): DebugVideoSettings? {

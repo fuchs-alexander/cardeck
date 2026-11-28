@@ -105,7 +105,16 @@ class AirPlayLink(
      * 计时服务（初始 SETUP 通告端口；车机 NTP ping 它同步媒体时钟）。
      * 懒启动、跨重试常驻（close() 不停它——UDP socket 无会话状态）。
      */
-    private val timingServer = TimingServer(log)
+    private val timingEpochMode =
+        io.github.shaonialife.cardeck.audio.DebugAudioSettings
+            .read()
+            ?.timingEpoch ?: TimingEpochMode.SESSION
+
+    // Konstante Epoche = Basis der Sync-Pakete; früher Unix-Sekunde pro Antwort → Uhr 2x (BMW G11).
+    private val timingServer =
+        TimingServer(log) {
+            TimingEpoch.epochSecsUnix(timingEpochMode, System.currentTimeMillis(), System.nanoTime(), ntpEpochAnchorSecs)
+        }
 
     // ---- 对外流程 ----
 
@@ -470,6 +479,7 @@ class AirPlayLink(
                         logInfoEvent(json)
                         log("AIRPLAY: info deviceID=${json.optString("deviceID")}")
                         publishOemBlock(json)
+                        startInfoProbeIfRequested()
                         // startPairing 返回事件（pinRequired = PIN 流已起，
                         // setup M1 未发——§10.49）：此前被丢弃，凭它进入等码期
                         val startEv = NativeBridge.nativeAirplayStartPairing(handle)
@@ -1430,6 +1440,22 @@ class AirPlayLink(
         }
         log("AIRPLAY: 连接序超时")
         return "{\"op\":\"setupFail\"}"
+    }
+
+    /** Debug: `setprop debug.cardeck.info_probe 1|empty` – unqualified /info on a second connection. */
+    private fun startInfoProbeIfRequested() {
+        if (!BuildConfig.DEBUG) return
+        val value =
+            runCatching {
+                Class
+                    .forName("android.os.SystemProperties")
+                    .getMethod("get", String::class.java)
+                    .invoke(null, "debug.cardeck.info_probe") as? String
+            }.getOrNull()
+        val variant = AirPlayInfoProbe.variant(value) ?: return
+        val host = activeHost ?: return
+        val port = currentEndpoint.airPlayPort.takeIf { it > 0 } ?: 7000
+        AirPlayInfoProbe.runAsync(host, port, variant, log)
     }
 
     // Pair-Verify starts a fresh control cipher in each direction. The observer

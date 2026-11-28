@@ -9,7 +9,7 @@ class DebugVideoSettingsTest {
     @Test
     fun missingDisplayUsesLandscapeAndDefaultsTo30Fps() {
         val settings = DebugVideoSettings.fromProperties { null }
-        assertEquals(1440 to 540, settings.geometry(0, 0))
+        assertEquals(800 to 480, settings.geometry(0, 0))
         assertEquals(1412 to 654, settings.geometry(1412, 654))
         assertEquals(30, settings.fps)
         assertNull(settings.profile)
