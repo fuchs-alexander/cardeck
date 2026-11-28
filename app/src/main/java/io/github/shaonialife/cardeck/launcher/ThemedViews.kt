@@ -30,7 +30,11 @@ object ThemedViews {
         val palette = LauncherTheme.palette(theme)
         val density = root.resources.displayMetrics.density
         root.findViewById<TextView>(R.id.dockClock)?.setTextColor(palette?.text ?: STD_CLOCK)
-        root.findViewById<TextView>(R.id.dockBatteryText)?.setTextColor(palette?.text2 ?: STD_BATTERY_TEXT)
+        // 车内反馈（2026-11-28）：电量百分比在窄 dock 上看不清 → BMW 用主文字色（白）+ 粗体
+        root.findViewById<TextView>(R.id.dockBatteryText)?.apply {
+            setTextColor(palette?.text ?: STD_BATTERY_TEXT)
+            setTypeface(null, if (palette != null) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
         root.findViewById<View>(R.id.dockBatteryBar)?.setBackgroundColor(palette?.divider ?: STD_LINE)
         root.findViewById<View>(R.id.dockDivider)?.setBackgroundColor(palette?.divider ?: STD_LINE)
         root.findViewById<View>(R.id.dockHome)?.let { home ->
@@ -91,6 +95,52 @@ object ThemedViews {
         barForm: Boolean,
     ): Pair<Int, Int> = ((if (barForm) 32 else 30) * density).toInt() to (6 * density).toInt()
 
+    /**
+     * dock 时钟 + 电量字号。标准主题：电量回到原型 13 设计 px、时钟走原有逐级缩小（与改动前
+     * 一致）。BMW（窄 dock，车内反馈 2026-11-28「电量看不清、时钟可铺满」）：时钟按实测宽度
+     * 铺满可用宽度，电量放大到最多 [BMW_BATTERY_MAX] 设计 px（不低于 12px 绝对值），均不截断。
+     * 文本变化（分钟/电量/充电标记）后需重新调用。
+     */
+    fun fitDockTexts(
+        clock: TextView?,
+        battery: TextView?,
+        designScale: Float,
+        theme: String,
+    ) {
+        if (LauncherTheme.palette(theme) == null) {
+            battery?.setTextSize(TypedValue.COMPLEX_UNIT_PX, 13f * designScale)
+            clock?.let { fitClockText(it, designScale) }
+            return
+        }
+        clock?.let { fitToWidth(it, 12f * designScale, BMW_CLOCK_MAX * designScale) }
+        battery?.let { fitToWidth(it, minOf(12f, BMW_BATTERY_MAX * designScale), maxOf(12f, BMW_BATTERY_MAX * designScale)) }
+    }
+
+    /** BMW 时钟字号上限（设计 px）：防止极端宽 dock 时字高失控。 */
+    private const val BMW_CLOCK_MAX = 48f
+
+    /** BMW 电量字号上限（设计 px）。 */
+    private const val BMW_BATTERY_MAX = 22f
+
+    private fun fitToWidth(
+        view: TextView,
+        minPx: Float,
+        maxPx: Float,
+    ) {
+        val available = view.width - view.paddingLeft - view.paddingRight
+        if (available <= 0) return
+        val ref = view.textSize
+        val measured = view.paint.measureText(view.text.toString())
+        var size = fitToWidthPx(measured, ref, available, minPx, maxPx)
+        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+        // 线性估算有偏差（字距/字形取整，800x480 实测 71px > 68px）：超宽时逐级收回
+        val text = view.text.toString()
+        while (size > minPx && view.paint.measureText(text) > available) {
+            size = (size - 0.5f).coerceAtLeast(minPx)
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+        }
+    }
+
     /** 逐级缩小时钟字号直至放得下（设计 px × designScale；行程 22→12，对照设计原型）。 */
     fun fitClockText(
         view: TextView,
@@ -106,4 +156,19 @@ object ThemedViews {
             view.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
         }
     }
+}
+
+/**
+ * 按参考字号 [refSizePx] 下的实测文字宽度 [measuredAtRef] 线性换算，使文字宽 ≈ [availablePx]
+ * 的 98%（留余量防截断/字形误差），结果夹在 [minPx, maxPx]。输入无效时返回参考字号。
+ */
+internal fun fitToWidthPx(
+    measuredAtRef: Float,
+    refSizePx: Float,
+    availablePx: Int,
+    minPx: Float,
+    maxPx: Float,
+): Float {
+    if (measuredAtRef <= 0f || availablePx <= 0 || refSizePx <= 0f) return refSizePx
+    return (refSizePx * availablePx * 0.98f / measuredAtRef).coerceIn(minPx, maxPx)
 }
