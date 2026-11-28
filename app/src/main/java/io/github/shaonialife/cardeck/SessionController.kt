@@ -22,6 +22,7 @@ import io.github.shaonialife.cardeck.bt.Iap2BluetoothClient
 import io.github.shaonialife.cardeck.bt.Iap2BluetoothServer
 import io.github.shaonialife.cardeck.bt.TargetDevicePrefs
 import io.github.shaonialife.cardeck.capture.HiddenDisplaySource
+import io.github.shaonialife.cardeck.capture.PreviewGate
 import io.github.shaonialife.cardeck.iap2.Iap2SenderSession
 import io.github.shaonialife.cardeck.input.ConsumerKeys
 import io.github.shaonialife.cardeck.input.Contact
@@ -735,10 +736,31 @@ object SessionController {
             bluetoothClient?.isRunning == true
 
     /**
+     * Debug-Vorschau (PreviewGate): true = Sitzung belegt Launcher/Displays oder baut
+     * gerade auf (inkl. Display-Retention) → Vorschau verweigern.
+     */
+    fun isBusyForPreview(): Boolean =
+        isSessionRunning() ||
+            sessionStarting.get() ||
+            currentHiddenSource != null ||
+            displayRetentionActive.get() ||
+            VirtualLauncher.sessionRetained
+
+    /**
      * 「启动连接」主体（权限检查由 Activity 完成后调用）：前台保活服务 + 双向蓝牙。
      * 幂等：已有会话时 BT 组件的 start() 自行短路，不会双开。
      */
     fun startConnection(context: Context) {
+        // Debug-Vorschau (PreviewGate): CarPlay hat Vorrang – eine laufende Vorschau
+        // wird beendet. Asynchron, damit der UI-Thread nicht blockiert; Displays baut
+        // die Sitzung erst viel später auf (onCarPlayEndpoint wartet synchron).
+        if (PreviewGate.isActive) {
+            Bg.run("preview-preempt") {
+                if (PreviewGate.preemptForSession("startConnection")) {
+                    appendLog("PREVIEW: Debug-Vorschau beendet – CarPlay-Verbindung startet")
+                }
+            }
+        }
         connectCancelled = false
         // 新一轮：建立 CarPlay 前的 ACL 断开不算「下车」（见 AutoStopPolicy）
         AutoStopPolicy.onConnectionStarted()
@@ -2413,6 +2435,10 @@ object SessionController {
         if (!sessionStarting.compareAndSet(false, true)) {
             appendLog(">>> [$source] 已有会话在处理中，忽略本次端点（等待上一轮结束）")
             return
+        }
+        // Debug-Vorschau (PreviewGate): vor jedem Display-Aufbau synchron beenden.
+        if (PreviewGate.preemptForSession("endpoint:$source")) {
+            appendLog("PREVIEW: Debug-Vorschau beendet – CarPlay-Endpunkt [$source]")
         }
         // 新轮次起步清取消标志：上一轮可能因「BT 链路断开」置位退出（见
         // onSenderLinkClosed）——能走到这里说明 BT 组件仍在运行（用户取消路径会

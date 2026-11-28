@@ -85,6 +85,9 @@ class DualDisplayComposer(
 
         private const val TILE_CORNER_RADIUS = 24f
 
+        /** Obergrenze für das Warten auf den GL-Thread in [stop] (darf nie hängen). */
+        private const val STOP_JOIN_TIMEOUT_MS = 1_500L
+
         /** 2D 纹理程序用的单位纹理矩阵（Bitmap 已按目标方向摆好顶点）。 */
         private val IDENTITY_ST =
             floatArrayOf(
@@ -308,8 +311,16 @@ class DualDisplayComposer(
 
     fun stop() {
         if (!running.getAndSet(false)) return
-        glThread?.interrupt()
+        val thread = glThread
         glThread = null
+        thread?.interrupt()
+        // Auf das Ende des GL-Threads warten (mit Obergrenze): erst danach sind EGL-
+        // Surface und Eingangs-Surfaces freigegeben. Sonst kann der Thread noch in eine
+        // Ausgabe-Surface schreiben, die der Aufrufer gleich danach zerstört (Debug-
+        // Vorschau: surfaceDestroyed; Sitzung: Encoder-Stop/Reuse-Neuaufbau).
+        if (thread != null && thread !== Thread.currentThread()) {
+            runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
+        }
     }
 
     private class Input(

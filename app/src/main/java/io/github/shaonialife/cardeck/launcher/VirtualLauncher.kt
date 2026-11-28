@@ -767,6 +767,12 @@ object VirtualLauncher {
         totalHeight: Int,
         densityDpi: Int,
         log: (String) -> Unit,
+        /**
+         * VDM-Begleitgerät (BT-MAC) für diesen Aufbau. null = bisheriges Verhalten
+         * ([BtSessionGate.lastPeerAddress]); "" = VDM aus, Legacy-Displays (Debug-Vorschau:
+         * keine CDM-Zuordnung mit der MAC des Autos anlegen).
+         */
+        companionMac: String? = null,
     ): Boolean {
         // 保留态复用判定（2026-11-10；2026-11-19 放宽几何要求）：屏 id 有效即复用。
         // 几何不一致（横竖屏切换/换车机画布不同/密度偏好变更）由下方 obtain() 逐屏
@@ -957,7 +963,7 @@ object VirtualLauncher {
                 runCatching {
                     // VirtualDeviceManager 路线的目标车机：本次链路对端 BT MAC（自动模式下
                     // 无既选目标，实际对端是唯一可信来源）。空 = VDM 关闭，全部走 legacy。
-                    svc!!.setCompanionDevice(BtSessionGate.lastPeerAddress ?: "")
+                    svc!!.setCompanionDevice(companionMac ?: BtSessionGate.lastPeerAddress ?: "")
                     // 残留清理：进程重启/上轮会话遗留的同名虚拟屏不释放会一直占位
                     // （新宽度/新 surface 不生效——2026-10-11 dock 改宽后视觉无变化的根因）。
                     // **复用保留屏时整段跳过**：dm 里的同名屏就是要保留的屏（意外断开
