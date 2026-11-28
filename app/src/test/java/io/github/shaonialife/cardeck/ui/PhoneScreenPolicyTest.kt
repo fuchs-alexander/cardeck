@@ -67,3 +67,46 @@ class PhoneScreenPolicyTest {
         assertTrue(PhoneScreenPolicy.shouldWatchdogKick(displayGroupId = null))
     }
 }
+
+class PanelTouchPolicyTest {
+    @Test
+    fun headlessLock_ignoresTouchWhilePanelOff() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.IGNORE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = true, headlessLock = true),
+        )
+    }
+
+    @Test
+    fun withoutHeadlessLock_touchWakesPanel() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.WAKE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = true, headlessLock = false),
+        )
+    }
+
+    @Test
+    fun panelOn_touchIsNormalInteraction() {
+        org.junit.Assert.assertEquals(
+            PhoneScreenPolicy.PanelTouch.WAKE,
+            PhoneScreenPolicy.panelTouch(panelOffByUs = false, headlessLock = true),
+        )
+    }
+}
+
+/**
+ * Bug A (8T, 23:25:32): Nach HU-Abbruch legte `restorePhoneScreen(sleepIfCarSide=true)` das Handy sofort
+ * schlafen, obwohl die Sitzung im Retention-Zustand auf Wiederverbindung wartete → WLAN-Beitritt hing,
+ * BT danach „车机未就绪“. Schlafen erst, wenn keine Wiederverbindung mehr erwartet wird.
+ */
+class CarSideEndPolicyTest {
+    @Test
+    fun retentionActive_keepsPhoneAwake() {
+        org.junit.Assert.assertFalse(PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = true))
+    }
+
+    @Test
+    fun noRetention_sleepsLikeBefore() {
+        org.junit.Assert.assertTrue(PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = false))
+    }
+}

@@ -40,6 +40,7 @@ import io.github.shaonialife.cardeck.net.EndpointHosts
 import io.github.shaonialife.cardeck.net.WifiCarPlayConnector
 import io.github.shaonialife.cardeck.net.WifiConnectCommand
 import io.github.shaonialife.cardeck.net.WifiSavedNetworks
+import io.github.shaonialife.cardeck.net.WifiSelectionPin
 import io.github.shaonialife.cardeck.protocol.NativeBridge
 import io.github.shaonialife.cardeck.service.CarPlayService
 import io.github.shaonialife.cardeck.shizuku.CarInputClient
@@ -984,6 +985,16 @@ object SessionController {
                 appendLog("SCREEN: 虚拟屏在默认显示组 0（系统忽略 OWN_DISPLAY_GROUP）——强制无头模式：屏幕超时最大 + 面板断电")
             }
             if (plan.stayAwake) ScreenDimmer.ensureStayAwakeForSession(ctx)
+            if (plan.forced) {
+                // 无头：暗幕承载断电并吞掉面板触摸（防抽屉误触）；暗幕需悬浮窗权限
+                if (!ScreenDimmer.isAttached() && android.provider.Settings.canDrawOverlays(ctx)) {
+                    ScreenDimmer.attach(ctx)
+                }
+                ScreenDimmer.headlessLock = ScreenDimmer.isAttached()
+                appendLog(
+                    "SCREEN: 无头锁=${ScreenDimmer.headlessLock}（面板触摸不唤醒；出口=电源键或会话结束）",
+                )
+            }
             if (plan.panelOff) {
                 enterPhoneScreenOff()
             } else {
@@ -1145,6 +1156,9 @@ object SessionController {
                     if (retentionShouldDestroy(retentionFailures, max)) {
                         displayRetentionActive.set(false)
                         appendLog("SESSION: 保留期结束（连续 $max 个窗口未恢复）——销毁保留虚拟屏")
+                        // 不再等重连：收掉常亮/暗幕，面板仍由我们断电时让手机休眠
+                        ScreenDimmer.setSessionActive(false)
+                        restorePhoneScreen(sleepIfCarSide = true)
                         Bg.run("retention-destroy") { VirtualLauncher.detach() }
                         return
                     }
@@ -1165,17 +1179,25 @@ object SessionController {
      *  [keepDisplays]=保留虚拟屏（意外断开的保留态）：跳过 [VirtualLauncher.detach]——
      *  屏与屏上任务原样挂着，下轮 attach 走复用分支（setDisplaySurface 接回新编码
      *  surface）；其余管线（编码器/音频/控制通道）照常收口。 */
-    fun retireSession(keepDisplays: Boolean = false) {
+    fun retireSession(
+        keepDisplays: Boolean = false,
+        keepPhoneScreen: Boolean = false,
+    ) {
         // 电源注入随会话拆除（先解广播再清 client——relay 里 currentClient
         // 判空双保险）
         unregisterBatteryRelay()
         unregisterNowPlayingRelay()
         videoSender?.stop()
         videoSender = null
-        // 暗幕/常亮随会话收掉（本方法在每轮配对起步也会执行，新一轮推流起来后会重新置位）
-        ScreenDimmer.setSessionActive(false)
-        // 物理屏兜底恢复：崩溃/异常路径若把面板留在 OFF，这里不会让它烂在黑屏里
-        restorePhoneScreen(sleepIfCarSide = false)
+        if (keepPhoneScreen) {
+            // 保留态重连起步：手机保持唤醒、面板维持断电（无头），新一轮推流起来后重新对齐
+            appendLog("SCREEN: 保留态重连——保持常亮与面板现状")
+        } else {
+            // 暗幕/常亮随会话收掉（本方法在每轮配对起步也会执行，新一轮推流起来后会重新置位）
+            ScreenDimmer.setSessionActive(false)
+            // 物理屏兜底恢复：崩溃/异常路径若把面板留在 OFF，这里不会让它烂在黑屏里
+            restorePhoneScreen(sleepIfCarSide = false)
+        }
         audioSender?.stop()
         audioSender = null
         currentSharedSecret = null
@@ -1466,6 +1488,7 @@ object SessionController {
         val bound = bindCarWifiAndRegister(wifi.ssid)
         val network = connector.currentNetwork
         return if (bound && network != null) {
+            pinNetworkSelection(wifi.ssid)
             WifiCarPlayConnector.JoinResult.Joined(network)
         } else {
             WifiCarPlayConnector.JoinResult.Unavailable
@@ -1595,6 +1618,7 @@ object SessionController {
                 // bindCurrentWifi 异步回调：短等绑定完成（回调很快，系统已在网）
                 if (bindExistingCarWifi(connector, wifi.ssid) != null) {
                     boundCarSsid = wifi.ssid
+                    pinNetworkSelection(wifi.ssid)
                     phaseHint = uiText(R.string.session_hint_joined)
                     ctrlAdvertiser?.ensureForNetwork(wifi.ssid, force = true, network = connector.currentNetwork)
                     appendLog(">>> WiFi 已绑定现有 \"$currentSsid\" 连接，ctrl 广播已重新注册")
@@ -1631,8 +1655,33 @@ object SessionController {
         if (current != wifi.ssid) return null
         appendLog("WIFI: 系统已连着 \"$current\"——直接绑定（快速兜底）")
         val network = bindExistingCarWifi(connector, wifi.ssid)
-        if (network != null) boundCarSsid = wifi.ssid
+        if (network != null) {
+            boundCarSsid = wifi.ssid
+            pinNetworkSelection(wifi.ssid)
+        }
         return network
+    }
+
+    /**
+     * 经**系统**连接挂在车机热点上时暂停自动选网（[WifiSelectionPin]）：车机热点无互联网，
+     * 系统会在下一次扫描切回家庭 WiFi（2026-11-28 8T：23:25:32 切到 LAGER，推流中止）。
+     */
+    private fun pinNetworkSelection(carSsid: String) {
+        if (!shellWifiReady()) return
+        if (!WifiSelectionPin.shouldPin(shellWifiStatus().second, carSsid)) return
+        if (!WifiSelectionPin.markPinned()) return
+        val r = Shell.exec(WifiSelectionPin.PIN_COMMAND, 5_000L)
+        if (!r.ok) WifiSelectionPin.markUnpinned()
+        appendLog("WIFI: 系统连接挂在车机热点——暂停自动选网（防切回有网 WiFi）ok=${r.ok}")
+    }
+
+    /** 会话终态恢复自动选网（幂等；未暂停过则空操作）。 */
+    private fun unpinNetworkSelection() {
+        if (!WifiSelectionPin.markUnpinned()) return
+        Bg.run("wifi-selection-unpin") {
+            val r = Shell.exec(WifiSelectionPin.UNPIN_COMMAND, 5_000L)
+            appendLog("WIFI: 恢复自动选网 ok=${r.ok}")
+        }
     }
 
     /**
@@ -1720,6 +1769,7 @@ object SessionController {
 
     /** 会话终态清理 shell 兜底存的系统网络（[disconnect] 与推流 onEnded 共用）。 */
     private fun cleanupShellFallbackNetwork() {
+        unpinNetworkSelection()
         val ssid = shellFallbackCleanupSsid ?: return
         shellFallbackCleanupSsid = null
         Bg.run("wifi-fallback-cleanup") {
@@ -2779,7 +2829,10 @@ object SessionController {
                     appContext?.let { ctx -> AppOrientationCompat.applyAllAsync(ctx, ::appendLog) }
                     // 保留态回连：上一轮意外断开的屏还在——retireSession 跳过销毁，
                     // attach 复用分支会把新编码 surface 接回旧屏（应用状态连续）
-                    retireSession(keepDisplays = displayRetentionActive.get())
+                    retireSession(
+                        keepDisplays = displayRetentionActive.get(),
+                        keepPhoneScreen = displayRetentionActive.get(),
+                    )
                     // 会话静默降噪（2026-10-10）：从交接点起暂停其它接收端的出站连接探测
                     // （典型：连着 DiPlay 测试台时不再噪音式探测 Audi）。会话结束/断开时解除。
                     BtSessionGate.sessionActive = true
@@ -3125,10 +3178,7 @@ object SessionController {
                                             // 这条路径不经过 retireSession（VirtualLauncher 仍挂着），
                                             // 漏掉它就会出现「会话早就断了、45s 后手机屏突然变黑」
                                             // （2026-10-19 用户实测）。
-                                            ScreenDimmer.setSessionActive(false)
-                                            // 车机侧断开：人在车外，让手机直接休眠（面板保持黑），
-                                            // 而不是先点亮再等 60s 超时
-                                            restorePhoneScreen(sleepIfCarSide = true)
+                                            // （暗幕/常亮收口与休眠移到保留态判定之后：保留态=等重连，手机必须醒着）
                                             // 保留态判定（2026-11-10）：屏在 + 偏好开 → 虚拟屏不动，
                                             // 等自动重连后 attach 复用（屏上应用/导航状态连续）。
                                             // 用户主动终态（手动断开/取消）先消费抑制旗标：
@@ -3137,6 +3187,16 @@ object SessionController {
                                             // suppressRetentionOnce 注释）。
                                             val userTornDown = suppressRetentionOnce.compareAndSet(true, false)
                                             val keepDisplays = !userTornDown && enterDisplayRetention()
+                                            if (PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = keepDisplays)) {
+                                                ScreenDimmer.setSessionActive(false)
+                                                // 车机侧断开：人在车外，让手机直接休眠（面板保持黑），
+                                                // 而不是先点亮再等 60s 超时
+                                                restorePhoneScreen(sleepIfCarSide = true)
+                                            } else {
+                                                // 2026-11-28 8T：立即休眠 → Doze 里 WiFi 重入挂死、BT「车机未就绪」。
+                                                // 保留期内保持常亮/面板现状，保留期结束再休眠
+                                                appendLog("SCREEN: 车机侧断开、进入保留态——手机保持唤醒等待重连（保留期结束再休眠）")
+                                            }
                                             if (keepDisplays) {
                                                 // 保留分支补做 retireSession 才会做的两件收口
                                                 // （复用路径回连后 retireSession(keep=true) 不碰屏）：

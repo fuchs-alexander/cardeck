@@ -72,8 +72,21 @@ class CarPlayService : Service() {
         if (intent?.action == ACTION_AUTO_STOP_SESSION) {
             when (AutoStopPolicy.decide(SessionController.isSessionRunning())) {
                 AutoStopPolicy.Decision.STOP_SESSION -> {
-                    fileLog("SVC: 收到「下车自动结束」——收起会话")
-                    SessionController.disconnect(applicationContext)
+                    // 宽限期去抖（无头场景）：短暂 ACL/HFP 抖动后车机会重新连入——期间有 ACL
+                    // 连入或新一轮连接即作废；真下车时车机熄火，WiFi 侧会话也会自行结束。
+                    val token = AutoStopPolicy.beginStopGrace()
+                    val app = applicationContext
+                    fileLog("SVC: 收到「下车自动结束」——${AutoStopPolicy.STOP_GRACE_MS / 1000}s 宽限期后确认")
+                    android.os
+                        .Handler(android.os.Looper.getMainLooper())
+                        .postDelayed({
+                            if (AutoStopPolicy.shouldStopAfterGrace(token, SessionController.isSessionRunning())) {
+                                fileLog("SVC: 宽限期内车机未重连——收起会话")
+                                SessionController.disconnect(app)
+                            } else {
+                                fileLog("SVC: 宽限期内车机已重连/会话已变化——ACL 抖动，保持会话")
+                            }
+                        }, AutoStopPolicy.STOP_GRACE_MS)
                 }
                 // 从未建立 CarPlay：ACL 断开是自身 RFCOMM 重试/车机拆链的抖动，
                 // 不是下车——保持会话与重试（服务已是前台态，无需重新 startForeground）
@@ -128,6 +141,17 @@ class CarPlayService : Service() {
             fileLog("SVC: 收到「上车自动启动」——拉起会话")
             val app = applicationContext
             Bg.run("auto-session-start") {
+                // 开机后 ACL 可能早于 Shizuku（Magisk 自启）就绪：等它，否则虚拟屏/触摸缺席
+                val shizuku =
+                    io.github.shaonialife.cardeck.shizuku.ShizukuWait.awaitReady(
+                        io.github.shaonialife.cardeck.shizuku.ShizukuWait.AUTO_START_TIMEOUT_MS,
+                        io.github.shaonialife.cardeck.shizuku.ShizukuWait.POLL_MS,
+                        {
+                            io.github.shaonialife.cardeck.shizuku.ShizukuGate
+                                .state(app)
+                        },
+                    )
+                fileLog("AUTO: Shizuku 状态=$shizuku（自动启动前已等待就绪）")
                 SessionController.ensure(app)
                 // 自动连接默认带声音（先静默领取投屏令牌；失败退回只推视频）——
                 // 但用户在「启动连接」弹窗里明确选过「仅视频」时尊重其选择

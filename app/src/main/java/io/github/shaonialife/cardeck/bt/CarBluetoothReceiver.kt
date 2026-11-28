@@ -56,6 +56,8 @@ class CarBluetoothReceiver : BroadcastReceiver() {
         }
 
         if (action == BluetoothDevice.ACTION_ACL_CONNECTED) {
+            // 车机重新连入：作废进行中的「下车」宽限期（ACL 抖动去抖）
+            AutoStopPolicy.onAclConnected()
             // 用户刚取消过：ACL 抖动（车机拆栈重试）不再自动重连，尊重用户意愿
             val remainingMs = SessionController.autoConnectSuppressedUntil - android.os.SystemClock.uptimeMillis()
             if (remainingMs > 0) {

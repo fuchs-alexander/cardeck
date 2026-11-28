@@ -480,3 +480,24 @@
   只靠长度会把 telephony 的 usage 0xB3 当成「快进」误发。描述符缺失时才回退长度判据。
   ③ 判定实现均有单测钉死语义（`ConsumerKeysTest` / `TouchReportsTest`，含奥迪与
   DiPlay 两套真实描述符），改这些解析器先看测试。
+- **无头运行（手机放抽屉）的连接健壮性**（2026-11-28）：① 下车判定加 10s 宽限期
+  （`AutoStopPolicy.beginStopGrace/shouldStopAfterGrace/onAclConnected`）：CarPlay 建立后
+  ACL 断开不立即收摊，宽限期内车机 ACL 重新连入或开始新一轮连接即作废（HFP/ACL 抖动 ≠ 下车）；
+  建立前的 ACL 断开仍按 #38 忽略。② 上车自动启动先等 Shizuku 就绪（`ShizukuWait`，最多 60s，
+  仅 NOT_RUNNING 时等）：开机后 ACL 广播可能早于 Magisk 自启的 Shizuku，缺 Shizuku 时车机黑屏。
+  ③ 开机自启：无需 BOOT_COMPLETED——ACL_CONNECTED 静态接收器会冷启动进程；但非 directBootAware，
+  有锁屏密码的手机开机后**首次解锁前**不会自动连接（CE 存储未解锁）；无锁屏（OnePlus 8T 测试机）
+  开机即解锁，不受影响。
+- **车机侧断开后的 WiFi 重入失败三连**（2026-11-28 OnePlus 8T，23:25:31–33 实证）：① 车机热点被存成
+  **系统网络**（netId 0，`NO_INTERNET_PERMANENT`）时走「快速兜底：系统已连着→直接绑定」，系统选网
+  在下一次扫描判「Current connected network is not sufficient」→ `CMD_START_CONNECT "LAGER"`，
+  推流 `Software caused connection abort`（`dumpsys wifi` 选网日志 + `reasonCode 3 locallyGenerated`）。
+  修法：经系统连接挂车机热点时 `cmd wifi set-network-selection-config disabled disabled -a 2`
+  （`net/WifiSelectionPin`），会话终态恢复 `enabled enabled -a 0`。**Rust 的第二次
+  `FW-WIFI: 平台动作 加入热点`（23:25:30.70，事件通道直喂）Kotlin 未响应**——不是重复入网的原因。
+  ② `bindCurrentWifi` 的 requestNetwork 回调在车机网丢失后对家庭 WiFi 再次 onAvailable → 进程被
+  盲绑到 LAGER（netId 107），后续入网判「已在位」。修法：只绑第一次 onAvailable。
+  ③ onEnded 里 `restorePhoneScreen(sleepIfCarSide=true)` 立即 KEYCODE_SLEEP → Doze，保留态的重连
+  WiFi 入网挂死（23:25:41 拿到 0x5703 后再无 WIFI 日志）。修法：保留态内不休眠
+  （`PhoneScreenPolicy.sleepOnCarSideEnd`），保留期结束再休眠；保留态重连起步
+  `retireSession(keepPhoneScreen=true)` 不碰常亮/面板。

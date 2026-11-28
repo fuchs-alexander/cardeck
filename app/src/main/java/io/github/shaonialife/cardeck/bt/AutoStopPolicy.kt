@@ -27,10 +27,35 @@ object AutoStopPolicy {
     @Volatile
     private var establishedThisRound = false
 
+    /**
+     * ACL 世代：每次目标车机 ACL 连入、每轮新连接都 +1。下车判定的宽限期开始时取一个
+     * 令牌，宽限期结束时世代未变才真正收摊（宽限期内重新连入 = HFP/ACL 抖动，不是下车）。
+     */
+    @Volatile
+    private var aclGeneration = 0L
+
     /** 新一轮「启动连接」（手动或上车自动）：尚未建立 CarPlay。 */
     fun onConnectionStarted() {
         establishedThisRound = false
+        aclGeneration++
     }
+
+    /** 目标车机 ACL 连入（CarBluetoothReceiver）：作废进行中的下车宽限期。 */
+    fun onAclConnected() {
+        aclGeneration++
+    }
+
+    /** STOP_SESSION 判定后开始宽限期，返回令牌（[STOP_GRACE_MS] 后交给 [shouldStopAfterGrace]）。 */
+    fun beginStopGrace(): Long = aclGeneration
+
+    /** 宽限期结束：期间无 ACL 重连 / 无新一轮连接，且仍满足 STOP_SESSION 才收摊。 */
+    fun shouldStopAfterGrace(
+        token: Long,
+        sessionRunning: Boolean,
+    ): Boolean = token == aclGeneration && decide(sessionRunning) == Decision.STOP_SESSION
+
+    /** 下车宽限期（kopfloser Betrieb：短暂 ACL/HFP 抖动不应结束会话）。 */
+    const val STOP_GRACE_MS = 10_000L
 
     /** AirPlay 连接序完成、视频推流已装配：此后 ACL 断开按「下车」处理。 */
     fun onCarPlayEstablished() {
