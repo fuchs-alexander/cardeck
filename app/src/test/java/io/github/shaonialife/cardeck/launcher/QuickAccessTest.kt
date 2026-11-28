@@ -27,7 +27,7 @@ class QuickAccessTest {
     @Test
     fun smartTubeCandidatesInOrder() {
         assertEquals(
-            listOf("org.smarttube.stable", "app.smarttube.fdroid", "org.smarttube.beta"),
+            listOf("app.smarttube.fdroid", "org.smarttube.stable", "org.smarttube.beta"),
             QuickAccess.SMARTTUBE_PACKAGES,
         )
     }
@@ -71,15 +71,16 @@ class QuickAccessTest {
                 manualMap = null,
                 manualMapResolvable = false,
             )
-        assertEquals(setOf(tubeStable), plan.selection)
-        val onlyFdroid =
+        // 两个都装：F-Droid 版优先（用户实际安装的版本）
+        assertEquals(setOf(tubeFdroid), plan.selection)
+        val onlyStable =
             planQuickAccess(
-                installed = installed(tubeFdroid),
+                installed = installed(tubeStable),
                 currentDesktopSelection = emptySet(),
                 manualMap = null,
                 manualMapResolvable = false,
             )
-        assertEquals(setOf(tubeFdroid), onlyFdroid.selection)
+        assertEquals(setOf(tubeStable), onlyStable.selection)
     }
 
     /** 旧包名（已废弃）不在候选表内：装了也不识别。 */

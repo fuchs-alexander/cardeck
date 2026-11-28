@@ -17,8 +17,8 @@ object QuickAccess {
     /** SmartTube 候选包名（按顺序取第一个已安装者；旧包名已废弃，不收录）。 */
     val SMARTTUBE_PACKAGES: List<String> =
         listOf(
+            "app.smarttube.fdroid", // F-Droid 版（用户实际安装）
             "org.smarttube.stable", // GitHub Stable（启动入口 com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity）
-            "app.smarttube.fdroid",
             "org.smarttube.beta", // 未实测
         )
 
