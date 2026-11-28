@@ -634,3 +634,24 @@
   事件 dump 写 carinput_svc.log）；⑧ **AIDL 接口变更 = 必须杀 `:car_input` 进程再测**
   ——Shizuku 复用旧进程跑旧 AIDL，新事务码参数错位（触摸全灭/事件打歪），app 内
   自清机制不够及时；⑨ 触摸注入节流已移除（队列合并替代，设置项删除）。
+- **DEBUG 预览模式（2026-11-28，本地分支 `debug-preview`，仅 debug 源集）**：不走 iAP2/RTSP/
+  AirPlay/MFi，直接跑真实启动器 + dock + 合成器 + 虚拟屏，合成输出画进
+  `src/debug/.../preview/PreviewActivity` 的 SurfaceView（`setFixedSize(W,H)`），该 Activity
+  放在 scrcpy 新建的虚拟屏上（`scrcpy --new-display=WxH/dpi --no-vd-system-decorations` +
+  `am start --display <id>`；scrcpy `--start-app` 只认包名、不能指定 Activity）。鼠标→
+  MotionEvent→`Contact`→`TouchRouter.onContactAsync`（与车机 HID 同一入口，坐标 1:1，
+  `setCoordinateScale(W,H,W,H)`）。跨会话结论：① `scrcpy --display-id` 只能看单块
+  CarPlay 屏——合成画面只存在于编码器 Surface，从来不是一个 display；② 应用屏/地图屏密度
+  取「进程密度」，它跟随 Activity 所在屏 → scrcpy 屏 dpi 要设成手机密度（8T=450），
+  800×480 时几何与 G11 真会话逐像素一致（dock 111px、app 1738×1211@450）；③ 互斥：
+  main 里的 `capture/PreviewGate`——会话有优先权（`startConnection` 异步、
+  `onCarPlayEndpoint` 同步抢占预览），会话/保留态期间拒绝预览；④ 预览生命周期=Surface
+  生命周期：surfaceDestroyed（scrcpy 退出/被杀、按电源键、Activity 关闭）一律
+  `VirtualLauncher.detach` + `TouchRouter.reset`；`DualDisplayComposer.stop` 现在带 1.5s
+  join，保证 GL 线程不再写已销毁的 Surface；⑤ **`am force-stop` 后屏残留**（屏属
+  car_input 进程，app 进程死了也不放）；且系统会立刻重启 app 进程（通知监听服务绑定），
+  「进程死了」不能当孤儿判据——用 debug `PreviewStatusReceiver`（owned/busy/preview）判断；
+  `VirtualLauncher.attach` 的同名残留清理**漏掉 CarPlayDock**（私有屏不在 app 的
+  `DisplayManager.displays` 里），预览启动时改走 `dumpsys display` 补清；
+  ⑥ 8T 上 car_input 以 root 运行（Shizuku 由 Magisk 以 root 启动），`adb shell kill`
+  无权限，需 `su -c kill`。VDM 在预览中关闭（`attach(companionMac = "")`，不建 CDM 关联）。
