@@ -305,6 +305,17 @@ class CarInputServiceImpl(
         displayId: Int,
         reason: String,
     ) {
+        // 默认显示组 0（Android 17 separate_timeouts 忽略 OWN_DISPLAY_GROUP）：唤醒该屏 = 唤醒整组，
+        // 手机面板会被重新点亮（无头/抽屉场景不可接受）——不补踢，保活交给会话期常亮 + 真息屏。
+        val groupId = displayGroupIdOf(displayId)
+        if (!io.github.shaonialife.cardeck.ui.PhoneScreenPolicy
+                .shouldWatchdogKick(groupId)
+        ) {
+            if (kickSkipLogged.add(displayId)) {
+                fileLog("补唤醒 #$displayId 跳过：在默认显示组 $groupId（会点亮手机面板；$reason）")
+            }
+            return
+        }
         val pm = powerManager
         val interactive =
             DisplayPowerApi.isInteractiveInt?.let { probe ->
@@ -319,6 +330,23 @@ class CarInputServiceImpl(
             fileLog("SCREEN_OFF 补唤醒 #$displayId（wakeUp 路径，$reason，interactive=$interactive）")
         }
     }
+
+    /** 已记录「组 0 不补踢」的 display（每屏只记一次，避免看门狗每 3s 刷日志）。 */
+    private val kickSkipLogged: MutableSet<Int> =
+        java.util.Collections.synchronizedSet(HashSet())
+
+    /** display 所在显示组（hidden `DisplayInfo.displayGroupId`，反射）；取不到返回 null。 */
+    private fun displayGroupIdOf(displayId: Int): Int? =
+        runCatching {
+            val dm = shellContext.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val display = dm.getDisplay(displayId) ?: return@runCatching null
+            val infoClass = Class.forName("android.view.DisplayInfo")
+            val info = infoClass.getDeclaredConstructor().newInstance()
+            android.view.Display::class.java
+                .getMethod("getDisplayInfo", infoClass)
+                .invoke(display, info)
+            infoClass.getField("displayGroupId").getInt(info)
+        }.getOrNull()
 
     /** 锁屏后延迟补踢：Display-off token 在面板超时（~6s）才落下，即时 kick 发早了。 */
     private fun scheduleDelayedKicks() {
