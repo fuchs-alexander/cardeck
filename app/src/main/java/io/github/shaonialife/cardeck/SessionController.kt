@@ -47,6 +47,7 @@ import io.github.shaonialife.cardeck.ui.ConnectingBanner
 import io.github.shaonialife.cardeck.ui.ScreenDimmer
 import io.github.shaonialife.cardeck.util.Bg
 import io.github.shaonialife.cardeck.util.DebugFileLog
+import io.github.shaonialife.cardeck.video.DebugVideoSettings
 import io.github.shaonialife.cardeck.video.VideoSender
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -2961,6 +2962,7 @@ object SessionController {
                                 // 密度同步缩放，逻辑布局（dp）与 100% 完全一致。
                                 val scalePct =
                                     appContext
+                                        ?.takeUnless { setup.exactDisplaySize }
                                         ?.let {
                                             DisplayPrefs
                                                 .scalePercent(it)
@@ -2972,8 +2974,9 @@ object SessionController {
                                     ((setup.displayWidth * scale).toInt().coerceAtLeast(320) / 2) * 2
                                 val streamH =
                                     ((setup.displayHeight * scale).toInt().coerceAtLeast(180) / 2) * 2
+                                val debugVideo = DebugVideoSettings.read()
                                 val fps =
-                                    appContext
+                                    debugVideo?.fps ?: appContext
                                         ?.let {
                                             DisplayPrefs
                                                 .fps(it)
@@ -3029,6 +3032,8 @@ object SessionController {
                                         targetFps = fps,
                                         log = { line -> appendLog(line) },
                                         keepAliveWithStats = setup.keepAliveSendStatsAsBody,
+                                        avcProfile = debugVideo?.profile,
+                                        avcLevel = debugVideo?.level,
                                         onEnded = {
                                             // 会话真实结束：解除静默降噪（客户端恢复探测/重连）
                                             appendLog(">>> CarPlay 会话结束（推流终止）——恢复蓝牙探测")

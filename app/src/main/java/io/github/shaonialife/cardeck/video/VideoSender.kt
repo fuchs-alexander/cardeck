@@ -51,6 +51,8 @@ class VideoSender(
      * RECORD 后 10.2s 整轮被 reset，视频/feedback/事件通道全都健康）。
      */
     private val keepAliveWithStats: Boolean = false,
+    private val avcProfile: Int? = null,
+    private val avcLevel: Int? = null,
 ) {
     private val width: Int = (width / 2) * 2
     private val height: Int = (height / 2) * 2
@@ -121,6 +123,10 @@ class VideoSender(
                         if (targetFps >= 60) 1.5f else 1f
                 ).toInt().coerceAtMost(15_000_000)
             log("VIDEO: 启动编码器 ${width}x$height@$targetFps ${bitrate / 1_000_000}Mbps（端口已连通）")
+            val level = avcLevel ?: MediaCodecInfo.CodecProfileLevel.AVCLevel4
+            if (avcProfile != null || avcLevel != null) {
+                log("VIDEO: MediaCodec AVC profile=${avcProfile ?: "auto"} level=$level (Android constants)")
+            }
 
             val format =
                 MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -137,8 +143,9 @@ class VideoSender(
                     runCatching {
                         setInteger(
                             MediaFormat.KEY_LEVEL,
-                            MediaCodecInfo.CodecProfileLevel.AVCLevel4,
+                            level,
                         )
+                        avcProfile?.let { setInteger(MediaFormat.KEY_PROFILE, it) }
                     }
                 }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -146,7 +153,7 @@ class VideoSender(
             try {
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             } catch (levelRejected: Exception) {
-                log("VIDEO: 指定 level 4.0 被编码器拒绝（${levelRejected.message}）——回退自动选择（部分车机可能黑屏）")
+                log("VIDEO: AVC profile/level rejected (${levelRejected.message}); retrying with codec defaults")
                 val fallback =
                     MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)

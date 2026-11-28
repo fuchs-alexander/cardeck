@@ -11,6 +11,7 @@ import io.github.shaonialife.cardeck.net.EndpointHosts
 import io.github.shaonialife.cardeck.net.TcpLiveness
 import io.github.shaonialife.cardeck.protocol.NativeBridge
 import io.github.shaonialife.cardeck.util.DeviceIdentity
+import io.github.shaonialife.cardeck.video.DebugVideoSettings
 import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -1452,6 +1453,11 @@ class AirPlayLink(
         val root = rustInfoEvent
         val displays = root?.optJSONArray("displays")
         val display = displays?.optJSONObject(0)
+        val reportedWidth = display?.optInt("widthPixels") ?: 0
+        val reportedHeight = display?.optInt("heightPixels") ?: 0
+        val debugVideo = DebugVideoSettings.read()
+        val resolution = debugVideo?.geometry(reportedWidth, reportedHeight)
+        val exactDisplaySize = debugVideo != null && (debugVideo.size != null || reportedWidth <= 0 || reportedHeight <= 0)
         // fw: 接收端协商结果（enabledFeatures）——旧实现恒空，能力集被丢弃。
         val enabledFeatures = ArrayList<String>()
         cj.optJSONArray("enabledFeatures")?.let { arr ->
@@ -1485,6 +1491,7 @@ class AirPlayLink(
         // null（全幅渲染，非异形屏常态）。
         val safeArea =
             display
+                ?.takeUnless { exactDisplaySize }
                 ?.optJSONArray("viewAreas")
                 ?.optJSONObject(0)
                 ?.optJSONObject("safeArea")
@@ -1511,8 +1518,8 @@ class AirPlayLink(
             timingPort = cj.optInt("timingPort"),
             keepAlivePort = cj.optInt("keepAlivePort").takeIf { it != 0 },
             enabledFeatures = enabledFeatures,
-            displayWidth = (display?.optLong("widthPixels") ?: 1080L).toInt(),
-            displayHeight = (display?.optLong("heightPixels") ?: 2320L).toInt(),
+            displayWidth = resolution?.first ?: (display?.optInt("widthPixels") ?: 1080),
+            displayHeight = resolution?.second ?: (display?.optInt("heightPixels") ?: 2320),
             displayUuid = display?.optString("uuid").orEmpty(),
             maxFps = (display?.optLong("maxFPS") ?: 30L).toInt(),
             hidDeviceUuids = hidUuids,
@@ -1521,6 +1528,7 @@ class AirPlayLink(
             // R3 恢复接线（M5.2 起断链——/info 该键无人读；奥迪 3315 声明 true，
             // true = keepAlive 帧须携统计体 opcode=5+bplist）
             keepAliveSendStatsAsBody = root?.optBoolean("keepAliveSendStatsAsBody", false) ?: false,
+            exactDisplaySize = exactDisplaySize,
         )
     }
 
@@ -1550,6 +1558,7 @@ class AirPlayLink(
          * （true → opcode=5 + bplist；false → opcode=2 空帧）。奥迪 3315 为 true。
          */
         val keepAliveSendStatsAsBody: Boolean = false,
+        val exactDisplaySize: Boolean = false,
     )
 
     /** 屏幕流协商结果。 */
