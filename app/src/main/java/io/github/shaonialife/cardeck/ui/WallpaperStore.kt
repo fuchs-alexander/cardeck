@@ -5,11 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import io.github.shaonialife.cardeck.launcher.LauncherTheme
+import io.github.shaonialife.cardeck.launcher.WallpaperSource
+import io.github.shaonialife.cardeck.launcher.wallpaperSource
 import java.io.File
 
 /**
  * 车机壁纸存储：当前壁纸 = 用户选择的图片（files/wallpaper.jpg）或内置默认
- * （assets/wallpaper_default.jpg，Apple CarPlay 官方深色壁纸压缩版）。
+ * （assets/wallpaper_default.jpg，Apple CarPlay 官方深色壁纸压缩版；BMW ID6 主题下
+ * 为代码生成的渐变，见 LauncherTheme.bmwWallpaper——用户图片始终优先）。
  *
  * 合成器以位图上传 GL 纹理；更换壁纸后经 [version] 递增通知重载。
  */
@@ -56,6 +60,13 @@ object WallpaperStore {
         maxSize: Int = 2560,
     ): Bitmap? {
         decodeUser(context, maxSize)?.let { return it }
+        // BMW ID6 主题（无用户壁纸时）：代码生成渐变代替内置 asset，同走 aspectFill 路径
+        val theme = LauncherTheme.current(context)
+        if (wallpaperSource(hasUserFile = false, theme = theme) == WallpaperSource.BMW_GRADIENT) {
+            LauncherTheme.palette(theme)?.let { palette ->
+                runCatching { LauncherTheme.bmwWallpaper(palette, maxSize) }.getOrNull()?.let { return it }
+            }
+        }
         return decodeDefault(context, maxSize)
     }
 

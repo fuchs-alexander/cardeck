@@ -177,6 +177,8 @@ android {
         // 协议层回放测试驱动真实 AirPlayClient，request() 里的 SystemClock 等
         // android 调用在 JVM 上返回默认值即可（否则 "not mocked" 直接炸）
         unitTests.isReturnDefaultValues = true
+        // Robolectric 渲染测试（主题预览图）需要合并后的资源/布局
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             // i18n 资源一致性测试直接读 res/：只改 XML 时也要重跑
             test.inputs.dir("src/main/res").withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
