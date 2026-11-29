@@ -291,6 +291,9 @@ class AudioSender(
 
     private val pauseThrottleEnabled = debugSettings?.pauseThrottle ?: true
 
+    private val pacerCalibration =
+        AudioPacerCalibration(samplesPerPacket * 1_000_000_000L / sampleRate, pauseThrottleEnabled)
+
     /** 距上次发包时刻毫秒钟（fw: sendOne 块流对象 +0x208 同构——每包更新）。 */
     private var lastPacketAt = 0L
     private var selfChecked = false
@@ -857,6 +860,7 @@ class AudioSender(
                         // 真恢复沿：暂停态（连续静音 ≥ 阈值）下的首个非零帧
                         // → 翻转暂停态（pacer 降速径自动恢复正常节拍,ts 贴回）
                         inSilentPause = false
+                        pacerCalibration.invalidateWindow()
                         log("AUDIO: 内容恢复——退出暂停限流（ts 贴回实时）")
                     }
                 } else {
@@ -892,6 +896,7 @@ class AudioSender(
                 // 暂停态 + 输入 PCM 全零 → 不喂编码直接跳过（pcm 全零在采集
                 // 诊断处已算得 peak）。恢复沿翻转 inSilentPause 后自动恢复编码。
                 if (inSilentPause && peak == 0) {
+                    pacerCalibration.invalidateWindow()
                     continue
                 }
                 val payloads: List<ByteArray> =
@@ -988,13 +993,14 @@ class AudioSender(
         var warmupSkips = 0
         // tick 自适应（见函数注）：以校准窗内实测喂入帧率重定节拍
         var effectiveTick = tickNanos
-        var calibStartNanos = 0L
-        var calibFedFrames = 0L
+        val calibration = pacerCalibration
         var calibSentFrames = 0L
         while (running.get()) {
             if (nextTick == -1L) {
                 // 预热门：等首个可发帧（队列内容或静音帧）再建立时间表
-                val first = sendQueue.poll() ?: silencePayload()
+                val queued = sendQueue.poll()
+                calibration.onPacketDequeued(queued != null)
+                val first = queued ?: silencePayload()
                 if (first == null) {
                     warmupSkips++
                     if (warmupSkips == 1 || warmupSkips % 250 == 0) {
@@ -1006,12 +1012,12 @@ class AudioSender(
                 }
                 if (!sendPayload(first)) break
                 nextTick = System.nanoTime() + effectiveTick
-                calibStartNanos = nextTick
-                calibFedFrames = captureFedFrames.get()
+                calibration.start(nextTick, captureFedFrames.get())
                 calibSentFrames = 1
                 continue
             }
             val now = System.nanoTime()
+            effectiveTick = calibration.resetInvalidWindow(now, captureFedFrames.get())
             if (now < nextTick) {
                 // 睡到 tick（parkNanos 精度优于 Thread.sleep 的 ms 取整；
                 // 上限留出 stop 响应窗）
@@ -1058,10 +1064,12 @@ class AudioSender(
             var burst = 0
             while (running.get() && System.nanoTime() >= nextTick && burst < 12) {
                 val payload = sendQueue.poll()
+                calibration.onPacketDequeued(payload != null)
                 val actual =
                     if (payload != null) {
                         payload
                     } else {
+                        effectiveTick = calibration.resetInvalidWindow(System.nanoTime(), captureFedFrames.get())
                         val silence = silencePayload()
                         if (silence == null) {
                             // 编码器吐不出静音且无缓存：不收口——重试（时间表
@@ -1099,6 +1107,7 @@ class AudioSender(
             var drained = 0
             while (running.get() && sendQueue.size > QUEUE_TARGET && drained < 2) {
                 val extra = sendQueue.poll() ?: break
+                calibration.onPacketDequeued(true)
                 if (!sendPayload(extra)) {
                     fatal = true
                     break
@@ -1115,29 +1124,7 @@ class AudioSender(
             // 节拍跟随它 = 队列水位稳态、零丢帧；钳制 ±3% 防毛刺（喂入
             // 瞬时为 0/爆冲不动表）。窗长短于 30s 的理由见常量注——首窗
             // 净积压期压短到 ~6 帧内，不触碰队列上限。
-            if (calibStartNanos > 0 && now2 - calibStartNanos >= TICK_CALIB_WINDOW_NANOS) {
-                val fedNow = captureFedFrames.get()
-                val fedInWindow = fedNow - calibFedFrames
-                if (fedInWindow > 0 && now2 > calibStartNanos) {
-                    val windowNanos = now2 - calibStartNanos
-                    var targetTick = windowNanos / fedInWindow
-                    // **水位目标纳入校准（2026-11-23 延迟定谳）**：队列常驻
-                    // 11-12 包（≈250ms）= 校准只对齐速率、排水被下一窗 tick
-                    // 放慢抵消（水位冻结在中途）。队列超目标时按超出深度
-                    // 加速节拍：每超 1 包 tick 缩 0.3%，封顶 3%（与钳制同界
-                    // ——9 包深即触顶）。水位回目标后自然回喂入速率。
-                    val depth = sendQueue.size - QUEUE_TARGET
-                    if (depth > 0) {
-                        val shrinkPercent = (depth * 3L).coerceAtMost(TICK_ADJUST_PERCENT_MAX)
-                        targetTick = targetTick * (100 - shrinkPercent) / 100
-                    }
-                    val lo = tickNanos * (100 - TICK_ADJUST_PERCENT_MAX) / 100
-                    val hi = tickNanos * (100 + TICK_ADJUST_PERCENT_MAX) / 100
-                    effectiveTick = targetTick.coerceIn(lo, hi)
-                }
-                calibStartNanos = now2
-                calibFedFrames = fedNow
-            }
+            effectiveTick = calibration.update(now2, captureFedFrames.get(), sendQueue.size)
             if (now2 - lastLogAt >= 30_000_000_000L) {
                 val logWindowNanos = (now2 - lastLogAt).coerceAtLeast(1)
                 lastLogAt = now2
