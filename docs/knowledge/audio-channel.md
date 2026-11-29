@@ -179,4 +179,48 @@
     bilden dieselben Dequeue-Signale wie der Sender ab und prüfen gelernte
     Tickrichtung, Queue, Drops und Ersatzpakete. Offen bleibt der Gerätetest mit Spotify und
     YouTube, längerer Stille/Wiederaufnahme sowie extern gemessenem A/V-Versatz
-    über mindestens fünf Minuten; <150 ms ist hiermit nicht belegt.
+     über mindestens fünf Minuten; <150 ms ist hiermit nicht belegt.
+
+- **Capture-/Codec-Stop-Race beim HU-EOF (2026-11-29)**:
+  - Beleg im übergeordneten Projekt: `logs/2026-11-29_21-55_8t-crash/main.log:5300–5306`
+    zeigt HU-EOF 21:48:21.735 und `AUDIO: 已停止` um .807. Der Tombstone
+    (`tombstone.txt:7–41`) zeigt um .947 einen SIGSEGV beim Schreiben in
+    `memcpy ← DirectByteBuffer.put ← AacLcEncoder.encode ← AudioSender.runCaptureLoop`;
+    `exit-info.txt:6–7` bestätigt Native-Crash/status 11. Die konkrete Speicherfreigabe
+    wurde nicht mit einem Allocator-Trace aufgezeichnet.
+  - Codeursache: `encode` war synchronisiert, `stop` nicht. `AudioSender.stop`
+    gab Codec und AudioRecord frei, ohne Capture/Pacer zu joinen. Beide Worker
+    benutzen denselben Encoder, auch dessen Outputbuffer müssen bis zum Ende des
+    jeweiligen Encode-Aufrufs gültig bleiben. Ein Java-catch fängt SIGSEGV nicht.
+  - `AudioWorkerLifecycle` publiziert Ressourcen/Worker vor Cleanup, sperrt weitere
+    Arbeit sofort und entblockt Capture via Stream-close bzw. AudioRecord.stop.
+    Source-close, Lautstärke-Restore des bestehenden Playback-Pfads und `onStopped`
+    bleiben synchron; ein später Hostcallback darf nicht den nächsten SUBMIX-Helper
+    stoppen. Der eigene Cleanup-Thread joint Capture, Pacer und Sync, erst danach
+    folgen AudioRecord.release und Codec.stop/release. Kein Join im EOF-/Pacer-/
+    Binder-Aufrufer und kein Selbst-Join. Sender sind danach nicht wiederverwendbar;
+    SessionController erzeugt je Sitzung einen neuen.
+  - **Review-Korrektur:** Synchroner Hostcallback nur für den Stop-CAS-Gewinner
+    reicht nicht: Ein unterlegener externer Stop könnte schon eine neue Sitzung
+    starten, bevor der alte Worker `stopSubmixAudio()` aufruft. Eine separate
+    Hostphasen-Barriere hält externe Stop-Aufrufer und `start(false)` bei parallelem
+    Stop bis nach Source-close/Hostcallback zurück. Worker und rekursive Aufrufe
+    des Stop-Besitzers warten nicht darauf; sie würden sonst den eigenen Abschluss
+    blockieren. Auf diese Barriere wird nie unter dem Startup-Publikationslock
+    gewartet. Interrupts überspringen sie nicht; der Interruptstatus wird danach
+    wiederhergestellt. Worker-Joins bleiben ausschließlich im Cleanup-Thread.
+    Hängt die Hostphase dauerhaft, bleibt auch ein externer Stop blockiert:
+    ein Timeout dürfte sonst wieder den neuen Helper dem alten Callback aussetzen.
+  - Ein Join-Timeout (1 s) ist nur eine wiederholte Warnung, **keine** Freigabeerlaubnis.
+    Hängt ein Plattform-/Native-Aufruf dauerhaft, bleiben Thread und Ressourcen bis
+    zu dessen Ende bzw. Prozessende erhalten. Das ist kein bewiesener begrenzter
+    Cleanup: Wiederholte dauerhaft hängende Sitzungen können Ressourcen ansammeln;
+    eine Prozess-Neustart-/Eskalationsstrategie ist hier nicht implementiert.
+  - Zweite Absicherung: `AacLcEncoder.start/encode/stop` teilen denselben Monitor.
+    Auch ein teilweise fehlgeschlagener Codec-Start gibt den bereits erzeugten
+    Codec frei. Latch-Tests prüfen echte Sender-/Worker-Lifecycle, Input- und
+    Outputbuffer-Schutz, regulären Stop, Capture-EOF, parallelen/repetitiven Stop,
+    Startfehler, späten Worker-Start und Timeout ohne vorzeitige Freigabe.
+    MediaCodec wird im JVM-Test durch einen blockierenden Plattform-Shadow ersetzt;
+    ein ARM64-Native-Crash wird dabei nicht ausgeführt. Gerätetest bleibt nötig;
+    Host-Rust-/Replaytests sind ohne die Host-dylibs nicht belegt.
