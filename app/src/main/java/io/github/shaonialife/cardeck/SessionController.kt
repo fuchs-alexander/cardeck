@@ -18,6 +18,7 @@ import io.github.shaonialife.cardeck.audio.AudioTuning
 import io.github.shaonialife.cardeck.bt.AutoStopPolicy
 import io.github.shaonialife.cardeck.bt.BtProfiles
 import io.github.shaonialife.cardeck.bt.BtSessionGate
+import io.github.shaonialife.cardeck.bt.ConnectCancelState
 import io.github.shaonialife.cardeck.bt.Iap2BluetoothClient
 import io.github.shaonialife.cardeck.bt.Iap2BluetoothServer
 import io.github.shaonialife.cardeck.bt.TargetDevicePrefs
@@ -522,8 +523,12 @@ object SessionController {
     val sessionStarting = AtomicBoolean(false)
 
     /** 用户取消连接：配对线程在关键检查点看到后中止（mDNS/配对等待无法中途打断，粒度秒级）。 */
-    @Volatile
-    var connectCancelled: Boolean = false
+    /** Abbruch der Verbindungsrunde – Herkunft und Verfall in [ConnectCancelState]. */
+    private var connectCancelled: Boolean
+        get() = ConnectCancelState.cancelled
+        set(value) {
+            if (value) ConnectCancelState.onUserCancel() else ConnectCancelState.onConnectionStarted()
+        }
 
     /**
      * 当前连接阶段的一句话提示（英雄卡副标题用，详细过程看日志）。
@@ -579,7 +584,7 @@ object SessionController {
     fun onSenderLinkClosed() {
         if (videoSender?.isRunning == true) return
         if (sessionStarting.compareAndSet(true, false)) {
-            connectCancelled = true
+            ConnectCancelState.onLinkClosedDuringSetup()
             appendLog(">>> 本轮蓝牙链路断开——释放「会话处理中」，等待车机重连端点接手")
         }
     }
@@ -1263,6 +1268,11 @@ object SessionController {
             lastCarWifiSsid = wifi.ssid
             appendLog("0x5703 冗余凭据（会话推流中）——保持现有 WiFi 绑定与 ctrl 广播不变")
             return
+        }
+        // 新 0x5703 = 新一轮：上一轮「BT 链路断开」的取消标志作废（用户取消不受影响）
+        if (connectCancelled) {
+            ConnectCancelState.onNewRoundEvidence()
+            appendLog("SESSION: 新一轮 0x5703——清除上一轮链路断开的取消标志（取消仍有效=$connectCancelled）")
         }
         ssidSink?.invoke(wifi.ssid)
         lastWifiPsk = wifi.passphrase
@@ -2504,7 +2514,7 @@ object SessionController {
         // 新轮次起步清取消标志：上一轮可能因「BT 链路断开」置位退出（见
         // onSenderLinkClosed）——能走到这里说明 BT 组件仍在运行（用户取消路径会
         // 停组件、被上方守卫拦截），该标志属于已退场的旧轮次，不清会误伤本轮。
-        connectCancelled = false
+        ConnectCancelState.onNewRoundEvidence()
         // 端点 wifi 域空 = 车机 0x4301 未带组1 wifi 参数（固件只保证组1 存在
         // IP 时才可连）。已绑定车机网络则沿用绑定网直连；否则本轮放行不了
         // （没有热点可连）——记日志释放互斥，等 BT 重连/重发的 0x4301。
@@ -3200,6 +3210,8 @@ object SessionController {
                                     )
                                 // 连接序完成、推流已装配：此后 ACL 断开才按「下车」收摊
                                 AutoStopPolicy.onCarPlayEstablished()
+                                // 会话已建立：本轮若曾因 BT 链路断开置取消（隧道 iAP2 照样建成），作废
+                                ConnectCancelState.onStreamingEstablished()
                                 // 先连端口（车机看门狗），编码器等 RECORD 后再启动
                                 videoSender?.openDataPort()
                             }
