@@ -83,8 +83,8 @@
     159488 nichtnull, Peak 586, RELEASED. Gerätedateien:
     `logs/2026-11-28_8t-submix-probe/{root-root,root-shell,shell-shell}-{48000,44100}.txt`.
     Root lief in `u:r:magisk:s0`. MediaProjection blieb erhalten; keine
-    Display-/VDM-/Shizuku-Prozesse wurden verändert. Ein Shell-Helper ist daher
-    nicht erforderlich, um den geprüften Capture-Weg umzusetzen.
+    Display-/VDM-/Shizuku-Prozesse wurden verändert. Dies belegt privilegierte
+    Aufnahme ohne eingehenden Binder-Aufruf, nicht die Aufnahme im Root-Service.
   - Direkter System-SUBMIX braucht hier effektive Medienlautstärke >0:
     Shell-scrcpy nahm Spotify bei Volume 1 auf (Peak −35,9 dB), bei Volume 0 nur
     Stille. `cmd media_session volume --set 4` blieb wirkungslos (Readback 0);
@@ -99,3 +99,40 @@
     verursachte. Der Fix im laufenden `car_input`, Spotify/YouTube, Routing und
     Fallback müssen nach freigegebener Installation am Gerät geprüft werden.
     A/V-Latenz und RTP-Drift sind dadurch nicht behoben oder getestet.
+
+- **Nachtest: Root-Service braucht separaten Capture-Prozess (2026-11-29)**:
+  - Kombi `f8f8823` mit Audio-Context-Fix `4c9764b` scheiterte weiterhin:
+    `logs/2026-11-28_23-58_8t-combo-f8f8823/carinput_svc-submixfail.log:1002–1003`,
+    native Ablehnung erneut in
+    `logs/2026-11-28_8t-submix-service-followup/metrics.txt:2341`.
+    Das Logging entpackt die tiefste Ursache (`describeCause`), deshalb erscheint
+    UnsupportedOperationException statt der umschließenden IOException.
+  - Stärkste Erklärung, noch nicht durch Clear-Identity-A/B am Gerät isoliert:
+    [AudioRecord.cpp:254–281](https://github.com/LineageOS/android_frameworks_av/blob/lineage-24.0/media/libaudioclient/AudioRecord.cpp#L254-L281)
+    überschreibt explizite Aufnahme-UID/PID mit IPCThreadState-Caller-UID/PID,
+    wenn der eingehende Binder-Caller eine andere PID hat. `startSubmixAudio`
+    läuft direkt im AIDL-Aufruf der App, ohne clearCallingIdentity; die
+    Standalone-Probe hat diese eingehende App-Identität nicht.
+  - Lead-Geräteprobe: Magisk 31 `su 2000 -c ... app_process ... shell-shell 44100 2`
+    aus Root heraus erfolgreich: echte UID/GID 2000, SELinux magisk,
+    state=1, 174962 Samples, RELEASED. Bei Volume 0 erwartungsgemäß stille Samples.
+  - Umsetzung: **nur Root-Shizuku** startet `SubmixCaptureMain` via Argumentliste
+    `su`, `2000`, `-c`, mit gequotetem APK-CLASSPATH und `exec app_process`.
+    Shell-Shizuku behält den bisherigen direkten Weg. Keine Rust-/App-Nativbibliothek
+    im Helper nötig: nur Framework-AudioRecord und der Audio-Context.
+  - Helper prüft echte UID 2000 und Rate 44100/48000; Source ausschließlich
+    REMOTE_SUBMIX=8, PCM16LE/Stereo, kein Resampling. stdout ausschließlich PCM,
+    stderr Diagnose und exakte UID-/Rate-Bereitschaftsmeldung. Erst nach
+    Bereitschaft plus vollständigem ersten PCM-Frame wird die PFD-Pipe angeboten.
+    Starttimeout 5 s; stdin-EOF beendet den Helper und gibt AudioRecord frei;
+    eigener Watchdog begrenzt hängende Initialisierung (8 s) bzw. Cleanup nach
+    Parent-EOF (1,5 s). Der Root-Prozess schließt stdin und eskaliert bei Bedarf
+    destroy/destroyForcibly. Pipe-EOF/-Fehler schließt den Capture-Besitzer;
+    ein Poll-Monitor erkennt das geschlossene App-Leseende auch bei pausierter
+    Audioquelle, ohne erst auf neue PCM-Daten warten zu müssen.
+    Initialisierungsfehler gehen unverändert als null an den PlaybackFallback.
+  - Noch am Gerät prüfen: Shell-Lesbarkeit der installierten Base-APK,
+    Prozessstart aus dem echten Shizuku-Umfeld, Spotify **und** YouTube bei
+    Medienlautstärke >0, kein Handy-Lautsprecher durch Submix-Routing, Stop/EOF
+    ohne Helper-Reste, Routing-Restore und PlaybackFallback.
+    Keine Lautstärke-, Display-/VDM- oder Latenzpipeline-Änderung.
