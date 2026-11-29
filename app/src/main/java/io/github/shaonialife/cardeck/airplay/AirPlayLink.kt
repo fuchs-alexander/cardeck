@@ -313,7 +313,7 @@ class AirPlayLink(
                             log("AIRPLAY: 车机配对身份已变更——换新连接重新 pair-setup（本轮唯一一次）")
                             close()
                             report =
-                                if (ensureConnected(2_000)) {
+                                if (!cancelled && System.currentTimeMillis() < deadline && ensureConnected(2_000)) {
                                     pairingRound(identity)
                                 } else {
                                     "{\"op\":\"pairFail\"}"
@@ -2455,19 +2455,26 @@ class AirPlayLink(
      * receiverId/receiverPub（自身身份/私钥不动），标记本轮重 pair-setup。
      */
     private fun maybeRepairStaleReceiver(message: String) {
-        val stored = storedReceiverIdentity ?: loadReceiverIdentity()
-        val currentPi = ReceiverPairingRepair.lastSeenPi
-        if (!ReceiverPairingRepair.shouldRepair(message, stored?.identifier, currentPi, receiverRepairUsed)) return
-        receiverRepairUsed = true
+        // 键只算一次，stored 直接按同一键从 prefs 读（不用可能按旧键加载的缓存——审查 P3）
         val key = receiverKey()
-        val editor = context?.getSharedPreferences("airplay_identity", Context.MODE_PRIVATE)?.edit() ?: return
+        val prefs = context?.getSharedPreferences("airplay_identity", Context.MODE_PRIVATE) ?: return
+        val storedId = prefs.getString("receiverId:$key", null)
+        // pi 只认当前连接的车机主机（同网其它 AirPlay 设备不算——审查 P2）
+        val currentPi = ReceiverPairingRepair.piForHost(receiverHost())
+        if (!ReceiverPairingRepair.shouldRepair(message, storedId, currentPi, receiverRepairUsed)) return
+        receiverRepairUsed = true
+        val editor = prefs.edit()
         ReceiverPairingRepair.keysToRemove(key).forEach { editor.remove(it) }
         val ok = editor.commit()
         storedReceiverIdentity = null
         setupReceiverIdentity = null
+        // 注：若这是唯一一条 receiver 记录，hasAnySavedReceiverIdentity() 在重配对保存前为 false（无害）
         pairingForbidden = false
         receiverRepairPending = ok
-        log("AIRPLAY: 车机配对身份变更 pi=$currentPi（已存 ${stored?.identifier}）——已清除「$key」的 receiver 记录 ok=$ok，将重新配对")
+        log(
+            "AIRPLAY: 车机配对身份变更 pi=$currentPi（已存 $storedId）——清除「$key」的 receiver 记录 ok=$ok" +
+                if (ok) "，本轮重新 pair-setup" else "（未能写入，不重试）",
+        )
     }
 
     /** fw: SavePeer 持久化（identifier + 长期公钥，按车机分键）。 */

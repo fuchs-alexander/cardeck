@@ -145,7 +145,8 @@ class CarPlayServiceBrowser(
                         io.github.shaonialife.cardeck.airplay.ReceiverPairingRepair
                             .piFromTxt(info.attributes)
                             ?.let {
-                                io.github.shaonialife.cardeck.airplay.ReceiverPairingRepair.lastSeenPi = it
+                                io.github.shaonialife.cardeck.airplay.ReceiverPairingRepair
+                                    .notePi(it, info.host?.hostAddress)
                             }
                     }
                     onEndpoint(info)

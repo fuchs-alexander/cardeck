@@ -50,3 +50,29 @@ class ReceiverPairingRepairTest {
         )
     }
 }
+
+class ReceiverPairingRepairReviewTest {
+    private val err = "Pairing(\"verify: SignatureVerifyFailed\")"
+
+    @Test
+    fun trimAndBlankHandling() {
+        assertFalse(ReceiverPairingRepair.shouldRepair(err, " a6f3 ", "A6F3", false))
+        assertFalse(ReceiverPairingRepair.shouldRepair(err, "", "a6f3", false))
+        assertFalse(ReceiverPairingRepair.shouldRepair(err, "b896", "  ", false))
+    }
+
+    @Test
+    fun piMustComeFromActiveReceiverHost() {
+        ReceiverPairingRepair.notePi("a6f3", host = "172.16.224.1")
+        assertEquals("a6f3", ReceiverPairingRepair.piForHost("172.16.224.1"))
+        // anderes AirPlay-Gerät im selben Netz zählt nicht
+        assertNull(ReceiverPairingRepair.piForHost("172.16.16.52"))
+        assertNull(ReceiverPairingRepair.piForHost(null))
+    }
+
+    @Test
+    fun piFromTxtEdgeCases() {
+        assertNull(ReceiverPairingRepair.piFromTxt(mapOf("pi" to ByteArray(0))))
+        assertNull(ReceiverPairingRepair.piFromTxt(mapOf("pi" to byteArrayOf(0, 0))))
+    }
+}

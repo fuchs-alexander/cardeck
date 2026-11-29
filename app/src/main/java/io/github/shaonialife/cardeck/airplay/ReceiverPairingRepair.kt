@@ -9,9 +9,24 @@ package io.github.shaonialife.cardeck.airplay
  * `pairingId`) wird nie angefasst.
  */
 object ReceiverPairingRepair {
-    /** Zuletzt per mDNS gesehene HU-`pi` (CarPlayServiceBrowser, akzeptierte Endpunkte). */
+    /** Zuletzt per mDNS gesehene HU-`pi` mit Host (CarPlayServiceBrowser, akzeptierte Endpunkte). */
     @Volatile
-    var lastSeenPi: String? = null
+    private var lastSeen: Pair<String, String>? = null
+
+    fun notePi(
+        pi: String,
+        host: String?,
+    ) {
+        if (host.isNullOrBlank()) return
+        lastSeen = host.trim() to pi
+    }
+
+    /** `pi` nur, wenn sie vom aktuell verbundenen Empfänger-Host stammt (kein fremdes AirPlay-Gerät im Netz). */
+    fun piForHost(host: String?): String? {
+        val seen = lastSeen ?: return null
+        if (host.isNullOrBlank()) return null
+        return seen.second.takeIf { seen.first == host.trim() }
+    }
 
     fun shouldRepair(
         errorMessage: String,
