@@ -122,8 +122,10 @@ class AacLcEncoder(
     var started: Boolean = false
         private set
 
+    @Synchronized
     fun start(): Boolean {
         if (started) return true
+        var allocated: MediaCodec? = null
         return try {
             val format =
                 MediaFormat.createAudioFormat(MIME, sampleRate, channels).apply {
@@ -135,6 +137,7 @@ class AacLcEncoder(
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputFrameBytes)
                 }
             val created = MediaCodec.createEncoderByType(MIME)
+            allocated = created
             created.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             created.start()
             codec = created
@@ -146,6 +149,9 @@ class AacLcEncoder(
             )
             true
         } catch (error: Exception) {
+            codec = null
+            runCatching { allocated?.stop() }
+            runCatching { allocated?.release() }
             log("AUDIO: AAC-LC 编码器启动失败 - ${error.message}（本档位放弃）")
             started = false
             false
@@ -261,6 +267,7 @@ class AacLcEncoder(
     private fun buildAdts(raw: ByteArray): ByteArray =
         (NativeBridge.nativeMediaAdtsHeader(raw.size, sampleRate, channels) ?: ByteArray(0)) + raw
 
+    @Synchronized
     fun stop() {
         val encoder = codec ?: return
         codec = null

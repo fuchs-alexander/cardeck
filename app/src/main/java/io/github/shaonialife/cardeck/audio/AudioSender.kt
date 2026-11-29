@@ -11,7 +11,6 @@ import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * CarPlay 主音频发送端（手机 → 车机，RTP over UDP）。
@@ -182,15 +181,11 @@ class AudioSender(
         }
     }
 
-    private val running = AtomicBoolean(false)
-
-    /** stop() 幂等闸门（多条收尾路径都会调 stop）。 */
-    private val stopped = AtomicBoolean(false)
+    private val lifecycle = AudioWorkerLifecycle(::unblockCapture, ::releaseAfterWorkers, log)
+    private val running get() = lifecycle.running
     private var socket: DatagramSocket? = null
     private var syncSocket: DatagramSocket? = null
     private var record: AudioRecord? = null
-    private var thread: Thread? = null
-    private var syncThread: Thread? = null
 
     // ---- 重传响应（2026-11-19 落码，挂账 #1）----
     // fw: 车机丢包 → RTCP 通道发 8B 重传请求 `80 D5|D6 00 01 [seq BE16] 00 01`
@@ -245,8 +240,6 @@ class AudioSender(
 
     /** 暂停期降速跳拍计数（PAUSE_THROTTLE_DENOM 取模——每 N tick 发 1 包）。 */
     private var pauseThrottleTick = 0
-
-    private var pacerThread: Thread? = null
 
     private var silenceFilledPackets = 0
 
@@ -473,59 +466,59 @@ class AudioSender(
      * 启动音频发送（投影播放捕获路径——**回退**）：需要 MediaProjection。
      * 首选路径见 [start]（REMOTE_SUBMIX）。返回是否成功进入采集循环。
      */
-    fun start(projection: MediaProjection): Boolean {
-        if (running.get()) return true
-        stopped.set(false)
-        val captureConfig = buildCaptureConfig(projection)
-        val audioFormat =
-            AudioFormat
-                .Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(sampleRate)
-                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                .build()
-        val recorder =
-            try {
-                AudioRecord
+    fun start(projection: MediaProjection): Boolean =
+        lifecycle.start {
+            val captureConfig = buildCaptureConfig(projection)
+            val audioFormat =
+                AudioFormat
                     .Builder()
-                    .setAudioPlaybackCaptureConfig(captureConfig)
-                    .setAudioFormat(audioFormat)
-                    .setBufferSizeInBytes(framePcmBytes * 8)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                     .build()
-            } catch (error: Exception) {
-                log("AUDIO: 播放捕获初始化失败 - ${error.message}")
-                return false
+            val recorder =
+                try {
+                    AudioRecord
+                        .Builder()
+                        .setAudioPlaybackCaptureConfig(captureConfig)
+                        .setAudioFormat(audioFormat)
+                        .setBufferSizeInBytes(framePcmBytes * 8)
+                        .build()
+                } catch (error: Exception) {
+                    log("AUDIO: 播放捕获初始化失败 - ${error.message}")
+                    return@start false
+                }
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                log("AUDIO: AudioRecord 初始化失败（state=${recorder.state}）")
+                runCatching { recorder.release() }
+                return@start false
             }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            log("AUDIO: AudioRecord 初始化失败（state=${recorder.state}）")
-            runCatching { recorder.release() }
-            return false
+            startCommon(recorder)
         }
-        return startCommon(recorder)
-    }
 
     /**
      * 启动音频发送（**首选**：REMOTE_SUBMIX 流——shell UserService 经管道回传的
      * PCM16LE 立体声）。不依赖 MediaProjection，也**不劫持手机音量条**：submix
      * 输入激活时系统把媒体策略整体路由走，手机本地自然静音。
      */
-    fun start(stream: InputStream): Boolean = startCommon(submixStream = stream)
+    fun start(stream: InputStream): Boolean = lifecycle.start { startCommon(submixStream = stream) }
 
     /** 共用启动：socket/AAC 编码器/同步包/采集线程。record 与 submixStream 二选一。 */
     private fun startCommon(
         record: AudioRecord? = null,
         submixStream: InputStream? = null,
     ): Boolean {
-        if (running.get()) return true
-        stopped.set(false)
+        // Own the source before socket/encoder creation, including partial-start failure.
+        this.record = record
+        this.submixStream = submixStream
         // 重传缓存/计数复位（新会话旧包无意义）
         resendCache.clear()
         retransmitHits = 0
         retransmitMisses = 0
         return try {
             val client = DatagramSocket()
-            client.connect(InetAddress.getByName(host), dataPort)
             socket = client
+            client.connect(InetAddress.getByName(host), dataPort)
 
             // AAC 通路先把编码器立起来：编不出来就没必要采集（也避免「有包无声」的假象）
             if (codec == AudioCodec.AAC_LC) {
@@ -539,17 +532,11 @@ class AudioSender(
             }
 
             if (record != null) {
-                this.record = record
-                this.submixStream = null
-                running.set(true)
                 // 音频通道激活后声音只从车机出（真 CarPlay 行为）：播放捕获取自
                 // REMOTE_SUBMIX（音量应用点之前），静音手机不影响捕获数据。
                 // （2026-11-18 验证：禁用静音后采集仍时有时无 → 静音与捕获无关，
                 //   恢复静音；采集跳变是音乐本身静音段/路由抖动，非本逻辑所致。）
                 mutePhoneMedia()
-            } else {
-                this.submixStream = submixStream
-                running.set(true)
             }
             val sourceDesc =
                 if (record != null) "播放捕获 ${sampleRate}Hz 立体声" else "REMOTE_SUBMIX ${sampleRate}Hz（音量条不动）"
@@ -570,52 +557,38 @@ class AudioSender(
             startSyncLoop()
 
             // pacer 线程（墙钟节拍）先于采集起：采集入队即可，无初始积压
-            Thread(
-                {
-                    // 音频高优先级：pacer 卡顿 = 到达空窗（发送者停了没人能替）
-                    runCatching {
-                        android.os.Process.setThreadPriority(
-                            android.os.Process.THREAD_PRIORITY_URGENT_AUDIO,
-                        )
-                    }
-                    try {
-                        runPacerLoop(samplesPerPacket * 1_000_000_000L / sampleRate)
-                    } catch (error: Throwable) {
-                        // 后台线程未捕获异常会杀死整个进程
-                        log("AUDIO: 发送节拍线程异常退出 - ${error.message}")
-                        stop()
-                    }
-                },
-                "audio-pacer",
-            ).apply {
-                isDaemon = true
-                start()
-                pacerThread = this
+            lifecycle.launch("audio-pacer") {
+                // 音频高优先级：pacer 卡顿 = 到达空窗（发送者停了没人能替）
+                runCatching {
+                    android.os.Process.setThreadPriority(
+                        android.os.Process.THREAD_PRIORITY_URGENT_AUDIO,
+                    )
+                }
+                try {
+                    runPacerLoop(samplesPerPacket * 1_000_000_000L / sampleRate)
+                } catch (error: Throwable) {
+                    // 后台线程未捕获异常会杀死整个进程
+                    log("AUDIO: 发送节拍线程异常退出 - ${error.message}")
+                    stop()
+                }
             }
 
-            Thread(
-                {
-                    if (record != null) {
-                        try {
-                            record.startRecording()
-                        } catch (error: Exception) {
-                            log("AUDIO: 启动采集失败 - ${error.message}")
-                            stop()
-                            return@Thread
-                        }
+            lifecycle.launch("audio-capture") {
+                if (record != null) {
+                    try {
+                        record.startRecording()
+                    } catch (error: Exception) {
+                        log("AUDIO: 启动采集失败 - ${error.message}")
+                        stop()
+                        return@launch
                     }
-                    runCaptureLoop()
-                },
-                "audio-capture",
-            ).apply {
-                isDaemon = true
-                start()
-                thread = this
+                }
+                runCaptureLoop()
             }
             true
         } catch (error: Exception) {
             log("AUDIO: 启动失败 - ${error.message}")
-            stop()
+            // lifecycle.start closes partial resources after releasing its publication lock.
             false
         }
     }
@@ -628,30 +601,33 @@ class AudioSender(
      * 音量时，第二次恢复会用旧值把它覆盖回去。
      */
     fun stop() {
-        if (!stopped.compareAndSet(false, true)) return
-        running.set(false)
-        val wasSubmix = submixStream != null
+        lifecycle.stop()
+    }
+
+    /** Synchronous source/host shutdown; never holds the encoder monitor or joins workers. */
+    private fun unblockCapture() {
         runCatching { submixStream?.close() }
-        submixStream = null
         runCatching { record?.stop() }
-        runCatching { record?.release() }
-        record = null
-        aacEncoder?.stop()
-        aacEncoder = null
         runCatching { socket?.close() }
-        socket = null
         runCatching { syncSocket?.close() }
-        syncSocket = null
-        syncThread = null
-        thread = null
-        pacerThread = null
-        sendQueue.clear()
-        resendCache.clear()
-        if (!wasSubmix) restorePhoneMedia()
+        if (submixStream == null) restorePhoneMedia()
         // 宿主收口（submix 模式释放 UserService 侧 AudioRecord，媒体路由随之恢复）；
         // 即使回调丢失，泵线程检测到读端关闭也会自愈
         runCatching { onStopped?.invoke() }
         onStopped = null
+    }
+
+    /** No capture/pacer can still own input OR output buffers at this point. */
+    private fun releaseAfterWorkers() {
+        submixStream = null
+        runCatching { record?.release() }
+        record = null
+        aacEncoder?.stop()
+        aacEncoder = null
+        socket = null
+        syncSocket = null
+        sendQueue.clear()
+        resendCache.clear()
         log("AUDIO: 已停止（共发 $packetsSent 包 / ${bytesSent / 1024}KB）")
     }
 
@@ -705,82 +681,79 @@ class AudioSender(
             }
         syncSocket = client
         log("AUDIO: 同步包已启用 → $host:$controlPort（每 ${SYNC_INTERVAL_MILLIS}ms 一个，建立 RTP↔NTP 锚点）")
-        val worker =
-            Thread(
-                {
-                    var syncSequence = 0
-                    var first = true
-                    // fw 对照（2026-11-12）：fw 同步锚 = SetTimeAnnounce 走 hose 适配器
-                    // 内部分发（必达）；UDP ECONNREFUSED = 平台 ICMP 伪影（真车奥迪
-                    // controlPort 绑定晚于首包——2026-11-12 实录：首包被拒→停发→
-                    // 无锚→车机照收音频不排播，正是 2026-10-20 记载的真车症状）。
-                    // 持续每秒重试 = 平台面等价，非协议发明。
-                    var refusedStreak = 0
-                    while (running.get() && !client.isClosed) {
-                        try {
-                            // **锚 = 该 RTP ts 的采集时刻**（cfa36f2 音画同步
-                            // 语义恢复——2026-11-21 真机测量定谳：车机按
-                            // ts/锚排播（车机缓冲 289ms 恒定、与队列深度无关），
-                            // 锚基准错多少延迟就多多少。pacer 化时误改成
-                            // 「发送时刻」基准 → 我方管线深度（队列+lookahead
-                            // ≈350ms）被整体带进车机排播时间表 = 体感 +1s）。
-                            // pacer 下 ts↔墙钟严格线性 → 采集锚的标称外推
-                            // **跨静音洞也精确**（洞时长 = ts 空档 = 墙钟空档），
-                            // 当初「跨洞失真」的顾虑已被 pacing 消除。
-                            // [paceAnchorNanosOf]（发送时刻）降为回退。
-                            val next = timestamp
-                            val current = (next - samplesPerPacket).coerceAtLeast(0L)
-                            val anchorNanos =
-                                captureTimeOf(next - tsOffset)
-                                    ?: paceAnchorNanosOf(
-                                        next,
-                                        lastSentTs,
-                                        lastSentNanos,
-                                        sampleRate,
-                                    )
-                                    ?: System.nanoTime()
-                            val packet =
-                                NativeBridge.nativeAirplayAudioSyncPacket(
-                                    syncSequence,
-                                    current.toInt(),
-                                    next.toInt(),
-                                    anchorNanos,
-                                    first = if (first) 1 else 0,
-                                    epochNtpSecs = ntpEpochAnchorSecs.toInt(),
-                                ) ?: continue
-                            client.send(DatagramPacket(packet, packet.size))
-                            refusedStreak = 0
-                            syncSequence = (syncSequence + 1) and 0xFFFF
-                            if (first) {
-                                first = false
-                                // 诊断：把锚与「现在」的差打出来 = 本次修掉的音频落后量
-                                val lagMs = (System.nanoTime() - anchorNanos) / 1_000_000
-                                log(
-                                    "AUDIO: 首个同步包已发出（X 位=1）ts=$current→$next " +
-                                        "锚=发送节拍（pacer 基，滞后 ${lagMs}ms）" +
-                                        "——车机若仍无声，说明它没在等这个锚点",
+        lifecycle.launch("audio-sync", stopOnExit = false) {
+            try {
+                var syncSequence = 0
+                var first = true
+                // fw 对照（2026-11-12）：fw 同步锚 = SetTimeAnnounce 走 hose 适配器
+                // 内部分发（必达）；UDP ECONNREFUSED = 平台 ICMP 伪影（真车奥迪
+                // controlPort 绑定晚于首包——2026-11-12 实录：首包被拒→停发→
+                // 无锚→车机照收音频不排播，正是 2026-10-20 记载的真车症状）。
+                // 持续每秒重试 = 平台面等价，非协议发明。
+                var refusedStreak = 0
+                while (running.get() && !client.isClosed) {
+                    try {
+                        // **锚 = 该 RTP ts 的采集时刻**（cfa36f2 音画同步
+                        // 语义恢复——2026-11-21 真机测量定谳：车机按
+                        // ts/锚排播（车机缓冲 289ms 恒定、与队列深度无关），
+                        // 锚基准错多少延迟就多多少。pacer 化时误改成
+                        // 「发送时刻」基准 → 我方管线深度（队列+lookahead
+                        // ≈350ms）被整体带进车机排播时间表 = 体感 +1s）。
+                        // pacer 下 ts↔墙钟严格线性 → 采集锚的标称外推
+                        // **跨静音洞也精确**（洞时长 = ts 空档 = 墙钟空档），
+                        // 当初「跨洞失真」的顾虑已被 pacing 消除。
+                        // [paceAnchorNanosOf]（发送时刻）降为回退。
+                        val next = timestamp
+                        val current = (next - samplesPerPacket).coerceAtLeast(0L)
+                        val anchorNanos =
+                            captureTimeOf(next - tsOffset)
+                                ?: paceAnchorNanosOf(
+                                    next,
+                                    lastSentTs,
+                                    lastSentNanos,
+                                    sampleRate,
                                 )
-                            }
-                        } catch (ioe: java.io.IOException) {
-                            // **ECONNREFUSED 即停发**（2026-11-18 回溯 0.1.10 有声版）：
-                            // 0.1.10 的 sync 循环是 `try { while(...) {...} } catch
-                            // (Exception) { if (running) log("同步包发送停止 - ...") }`
-                            // —— 异常直接**跳出整个循环**、线程结束，**不重试**。
-                            // 我方此前「持续重试」是发明：车机 controlPort 6011 在
-                            // 首次 ECONNREFUSED 后就不再接受，持续往它发包既无用
-                            // 又可能干扰车机音频通路初始化（140 实测：每 2s 一条
-                            // 「同步包暂被拒」刷满日志，而 0.1.10 同场景出声）。
-                            log("AUDIO: 同步包发送停止 - ${ioe.message}（0.1.10 形态：不重试）")
-                            break
+                                ?: System.nanoTime()
+                        val packet =
+                            NativeBridge.nativeAirplayAudioSyncPacket(
+                                syncSequence,
+                                current.toInt(),
+                                next.toInt(),
+                                anchorNanos,
+                                first = if (first) 1 else 0,
+                                epochNtpSecs = ntpEpochAnchorSecs.toInt(),
+                            ) ?: continue
+                        client.send(DatagramPacket(packet, packet.size))
+                        refusedStreak = 0
+                        syncSequence = (syncSequence + 1) and 0xFFFF
+                        if (first) {
+                            first = false
+                            // 诊断：把锚与「现在」的差打出来 = 本次修掉的音频落后量
+                            val lagMs = (System.nanoTime() - anchorNanos) / 1_000_000
+                            log(
+                                "AUDIO: 首个同步包已发出（X 位=1）ts=$current→$next " +
+                                    "锚=发送节拍（pacer 基，滞后 ${lagMs}ms）" +
+                                    "——车机若仍无声，说明它没在等这个锚点",
+                            )
                         }
-                        Thread.sleep(SYNC_INTERVAL_MILLIS)
+                    } catch (ioe: java.io.IOException) {
+                        // **ECONNREFUSED 即停发**（2026-11-18 回溯 0.1.10 有声版）：
+                        // 0.1.10 的 sync 循环是 `try { while(...) {...} } catch
+                        // (Exception) { if (running) log("同步包发送停止 - ...") }`
+                        // —— 异常直接**跳出整个循环**、线程结束，**不重试**。
+                        // 我方此前「持续重试」是发明：车机 controlPort 6011 在
+                        // 首次 ECONNREFUSED 后就不再接受，持续往它发包既无用
+                        // 又可能干扰车机音频通路初始化（140 实测：每 2s 一条
+                        // 「同步包暂被拒」刷满日志，而 0.1.10 同场景出声）。
+                        log("AUDIO: 同步包发送停止 - ${ioe.message}（0.1.10 形态：不重试）")
+                        break
                     }
-                },
-                "audio-sync",
-            )
-        worker.isDaemon = true
-        worker.start()
-        syncThread = worker
+                    Thread.sleep(SYNC_INTERVAL_MILLIS)
+                }
+            } catch (_: InterruptedException) {
+                // Cleanup wakes the one-second sync sleep.
+            }
+        }
     }
 
     // ---- 采集循环 → 封包发送 ----
@@ -809,6 +782,7 @@ class AudioSender(
                             }
                         else -> break
                     }
+                if (!running.get()) break
                 if (read == Int.MIN_VALUE) {
                     log("AUDIO: submix 流已结束（读端关闭/采集停止）")
                     break
