@@ -843,6 +843,10 @@ object SessionController {
         // 零状态损失；N 窗超时销毁时应用挪回手机（进程活、Activity 重建一次）。
         // 开关关 → enterDisplayRetention 返回 false → 照旧立即销毁。
         // 已在保留态（onEnded 先触发过）→ 幂等返回 true，不再重复进。
+        if (userInitiated) {
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .clearResume()
+        }
         val keepDisplaysOnTeardown = enterDisplayRetention()
         retireSession(keepDisplays = keepDisplaysOnTeardown)
         // BT 控制会话只在这里（用户终态）退役，socket close 让保活读循环立刻退出：
@@ -1098,6 +1102,7 @@ object SessionController {
     private fun exitDisplayRetention() {
         cancelRetentionTimer()
         if (displayRetentionActive.compareAndSet(true, false)) {
+            retentionJustReused = true
             retentionFailures = 0
             appendLog("SESSION: 保留虚拟屏已复用——退出保留态")
         }
@@ -1148,6 +1153,8 @@ object SessionController {
                     if (retentionShouldDestroy(retentionFailures, max)) {
                         displayRetentionActive.set(false)
                         appendLog("SESSION: 保留期结束（连续 $max 个窗口未恢复）——销毁保留虚拟屏")
+                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                            .clearResume()
                         // 不再等重连：收掉常亮/暗幕，面板仍由我们断电时让手机休眠
                         ScreenDimmer.setSessionActive(false)
                         restorePhoneScreen(sleepIfCarSide = true)
@@ -1180,11 +1187,32 @@ object SessionController {
         retentionTick = null
     }
 
+    /** 保留态屏刚被复用（本轮是保留期内的重连）——音频起来时据此决定是否续播。 */
+    @Volatile
+    private var retentionJustReused = false
+
+    /** 断开时由 CarDeck 自己暂停、且在保留期内重连成功 → 自动续播（仅此情形）。 */
+    private fun maybeResumeAfterRetention() {
+        val reconnect = retentionJustReused
+        retentionJustReused = false
+        if (!io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .consumeResume(reconnect)
+        ) {
+            return
+        }
+        val ctx = appContext ?: return
+        runCatching {
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .playActiveMedia(ctx)
+        }
+        appendLog("AUDIO: 保留期内重连——恢复断开时由 CarDeck 暂停的媒体播放")
+    }
+
     /**
      * 停音频采集前先暂停媒体（[ExitAudioGuard]）：SUBMIX/播放捕获一停，媒体输出立即回落手机扬声器
      * ——2026-11-29 21:48 8T 实测车机拆链后 Spotify 以 30/30 外放 2 分钟。iPhone/Android Auto 断开时同样先暂停。
      */
-    private fun releaseAudioRouteSafely(reason: String) {
+    private fun releaseAudioRouteSafely(reason: String): Boolean {
         val sender = audioSender
         val ctx = appContext
         val paused =
@@ -1206,6 +1234,7 @@ object SessionController {
             )
         audioSender = null
         if (paused) appendLog("AUDIO: $reason——已先暂停媒体并收回音频焦点，再停止采集（防扬声器外放）")
+        return paused
     }
 
     /** 会话结束/新周期开始前彻底退役上一代会话（旧管线泄漏会累积编码器/虚拟显示器，最终 dequeueBuffer -19）。
@@ -2441,6 +2470,7 @@ object SessionController {
                     }
                 }
             onAudioSenderChanged?.invoke()
+            if (started) maybeResumeAfterRetention()
             if (!started) {
                 audioSender = null
                 // 未成功进入采集循环也显式收口（stop 已触发 onStopped，此处幂等兜底）
@@ -3235,7 +3265,10 @@ object SessionController {
                                                 // （复用路径回连后 retireSession(keep=true) 不碰屏）：
                                                 // ① 停音频采集——submix 挂着 = 手机媒体持续静音；
                                                 // ② 关控制通道——keepAlive/事件 socket 已死，挂着无意义。
-                                                releaseAudioRouteSafely("车机侧断开")
+                                                if (releaseAudioRouteSafely("车机侧断开")) {
+                                                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                                                        .notePausedForRetention()
+                                                }
                                                 currentClient?.cancelled = true
                                                 currentClient?.close()
                                                 currentClient = null

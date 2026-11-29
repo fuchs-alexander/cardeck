@@ -139,6 +139,9 @@ class AirPlayLink(
     /** 本轮连接序已用过一次「车机换身份 → 清 receiver 记录重 pair-setup」（每轮最多一次，防循环）。 */
     private var receiverRepairUsed = false
 
+    /** 本连接 /info 应答里的车机配对身份 pi（明文阶段，与 pair-verify 同一连接——审查 P1）。 */
+    private var infoPi: String? = null
+
     /** 本次 pairingRound 刚清掉过期 receiver 记录：flow 回调里立即换新连接重 pair-setup。 */
     private var receiverRepairPending = false
 
@@ -415,6 +418,9 @@ class AirPlayLink(
                 null
             }
 
+        infoPi = null
+        val infoPiAcc = InfoPiReader.ResponseAccumulator()
+
         fun drainAndWrite() {
             // 泵出站 = 裸 RTSP 字节（Rust 已组好），直写 socket 不走 post() 的
             // 协议组包路径（fw: HTTPConnection 写循环）
@@ -489,6 +495,10 @@ class AirPlayLink(
                 return "{\"op\":\"pairFail\"}"
             }
             infoTrace?.accept(buf, n)
+            if (infoPi == null) {
+                infoPiAcc.accept(buf, n)
+                infoPi = infoPiAcc.pi()
+            }
             val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n)) ?: continue
             if (event.isEmpty()) continue
             log("AIRPLAY: pump ev=$event")
@@ -2460,7 +2470,7 @@ class AirPlayLink(
         val prefs = context?.getSharedPreferences("airplay_identity", Context.MODE_PRIVATE) ?: return
         val storedId = prefs.getString("receiverId:$key", null)
         // pi 只认当前连接的车机主机（同网其它 AirPlay 设备不算——审查 P2）
-        val currentPi = ReceiverPairingRepair.piForHost(receiverHost())
+        val currentPi = infoPi ?: ReceiverPairingRepair.piForHost(receiverHost())
         if (!ReceiverPairingRepair.shouldRepair(message, storedId, currentPi, receiverRepairUsed)) return
         receiverRepairUsed = true
         val editor = prefs.edit()

@@ -44,3 +44,35 @@ class ExitAudioGuardTest {
         assertEquals(listOf("focus", "stop"), calls)
     }
 }
+
+class RetentionResumeTest {
+    @org.junit.Before
+    fun reset() = ExitAudioGuard.clearResume()
+
+    @Test
+    fun resumesOnlyIfWePausedForRetention() {
+        ExitAudioGuard.notePausedForRetention()
+        assertEquals(true, ExitAudioGuard.consumeResume(retentionReconnect = true))
+        // nur einmal
+        assertEquals(false, ExitAudioGuard.consumeResume(retentionReconnect = true))
+    }
+
+    @Test
+    fun noResumeWithoutOurPause() {
+        assertEquals(false, ExitAudioGuard.consumeResume(retentionReconnect = true))
+    }
+
+    @Test
+    fun noResumeOnFreshSessionAfterRetentionEnded() {
+        ExitAudioGuard.notePausedForRetention()
+        ExitAudioGuard.clearResume() // Retention abgelaufen / Nutzer trennt
+        assertEquals(false, ExitAudioGuard.consumeResume(retentionReconnect = true))
+    }
+
+    @Test
+    fun freshSessionDoesNotResumeAndClears() {
+        ExitAudioGuard.notePausedForRetention()
+        assertEquals(false, ExitAudioGuard.consumeResume(retentionReconnect = false))
+        assertEquals(false, ExitAudioGuard.consumeResume(retentionReconnect = true))
+    }
+}

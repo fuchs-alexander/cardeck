@@ -30,6 +30,31 @@ object ExitAudioGuard {
         return captureActive
     }
 
+    /** CarDeck hat beim Verbindungsabbruch (Retention) selbst pausiert → beim Wiederaufbau fortsetzen. */
+    @Volatile
+    private var pausedForRetention = false
+
+    fun notePausedForRetention() {
+        pausedForRetention = true
+    }
+
+    fun clearResume() {
+        pausedForRetention = false
+    }
+
+    /** Einmalig true, wenn wir pausiert hatten UND die Sitzung innerhalb der Retention wieder steht. */
+    fun consumeResume(retentionReconnect: Boolean): Boolean {
+        val resume = pausedForRetention && retentionReconnect
+        pausedForRetention = false
+        return resume
+    }
+
+    fun playActiveMedia(context: Context) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+    }
+
     fun pauseActiveMedia(context: Context) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
