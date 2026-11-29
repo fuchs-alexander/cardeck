@@ -139,7 +139,15 @@ class CarPlayServiceBrowser(
                     val accepted = accept(info)
                     log("$TAG: OK ${info.serviceName} -> $host:${info.port}${if (accepted) "" else "（非车机，忽略）"}")
                     if (txt.isNotEmpty()) log("$TAG: TXT $txt")
-                    if (accepted) resolved = info
+                    if (accepted) {
+                        resolved = info
+                        // HU 配对身份（pi）：pair-verify 签名失败时用于判断车机是否换了身份
+                        io.github.shaonialife.cardeck.airplay.ReceiverPairingRepair
+                            .piFromTxt(info.attributes)
+                            ?.let {
+                                io.github.shaonialife.cardeck.airplay.ReceiverPairingRepair.lastSeenPi = it
+                            }
+                    }
                     onEndpoint(info)
                 }
             }

@@ -1,0 +1,36 @@
+package io.github.shaonialife.cardeck.airplay
+
+/**
+ * Selbstheilung bei Pairing-Identitätswechsel der Head-Unit (BMW NBT EVO, 2026-11-28/29: drei `pi`-Wechsel).
+ *
+ * Bedingung: pair-verify meldet `SignatureVerifyFailed` **und** die aktuelle HU-`pi` (mDNS-TXT) weicht vom
+ * gespeicherten `receiverId` ab. Dann nur `receiverId:<key>`/`receiverPub:<key>` dieses Empfängers löschen
+ * und einmal pro Verbindungsrunde ein frisches Pair-Setup versuchen. Eigene Identität (`privateKey`,
+ * `pairingId`) wird nie angefasst.
+ */
+object ReceiverPairingRepair {
+    /** Zuletzt per mDNS gesehene HU-`pi` (CarPlayServiceBrowser, akzeptierte Endpunkte). */
+    @Volatile
+    var lastSeenPi: String? = null
+
+    fun shouldRepair(
+        errorMessage: String,
+        storedReceiverId: String?,
+        currentPi: String?,
+        alreadyUsed: Boolean,
+    ): Boolean =
+        !alreadyUsed &&
+            errorMessage.contains("SignatureVerifyFailed") &&
+            !storedReceiverId.isNullOrBlank() &&
+            !currentPi.isNullOrBlank() &&
+            !storedReceiverId.trim().equals(currentPi.trim(), ignoreCase = true)
+
+    fun piFromTxt(attributes: Map<String, ByteArray?>): String? =
+        attributes["pi"]
+            ?.toString(Charsets.UTF_8)
+            ?.trimEnd { it.code == 0 }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    fun keysToRemove(receiverKey: String): List<String> = listOf("receiverId:$receiverKey", "receiverPub:$receiverKey")
+}
