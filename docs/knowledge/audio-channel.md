@@ -136,3 +136,47 @@
     Medienlautstärke >0, kein Handy-Lautsprecher durch Submix-Routing, Stop/EOF
     ohne Helper-Reste, Routing-Restore und PlaybackFallback.
     Keine Lautstärke-, Display-/VDM- oder Latenzpipeline-Änderung.
+
+- **Kontinuierlicher Audiotakt bei Ersatzstille (2026-11-29)**:
+  - `captureFedFrames` zählt eingereihte Encoderoutputs, nicht gelesene PCM-Frames.
+    Bei anhaltender Stille überspringt Capture das Encoding. Eine Kalibrierung
+    anhand dieser ausgedünnten Outputs verlängerte den Tick bis 103 % und behielt
+    ihn bei Fenstern ohne Outputs bei, auch mit `audio_pause_throttle=0`.
+    AAC/44100: nominal 43,066 Pakete/s, am langsamen Limit 41,812.
+  - BMW-Beleg im übergeordneten Projekt:
+    `logs/2026-11-29_12-26-36_8t-submix-audio-test/main_debug-after-spotify.log`:
+    vor Spotify Queue 0 und Phasenabstand -6918 ms (Z. 948);
+    Inhalt ab 12:27:04.547, erster Queue-Overflow 12,331 s später (Z. 950/955),
+    danach Capture 99 % nichtnull, Peaks 578/609, insgesamt 5 Drops (Z. 958–960).
+    Negativer RTP-Phasenabstand und volle lokale Queue sind vereinbar:
+    der RTP-Zähler hinkt nach Stille, neue Inhaltsframes kommen schneller als
+    der zunächst verlangsamte Pacer sie sendet. Das ist kein Hörlatenznachweis.
+  - `AudioPacerCalibration` verwendet weiterhin dieselbe Inhaltskalibrierung,
+    Queue-Korrektur und ±3-%-Grenze. Nur im kontinuierlichen Modus
+    (`audio_pause_throttle=0`) invalidieren Encoding-Skips, aufeinanderfolgende
+    Ersatzpakete und
+    Wiederaufnahme das Messfenster. Der Pacer konsumiert das Signal vor dem
+    nächsten Warten/Senden, taktet wieder nominal und beginnt ein frisches
+    Fenster. Ein Capture-Signal bleibt über einen atomaren Merker erhalten.
+    Explizite Pausendrossel und deren bisherige Kalibrierung bleiben unverändert.
+  - Ein einzelner Queue-Unterlauf invalidiert das Fenster **nicht**: Auch eine
+    gültige, z. B. 1 % langsamere Capture-Uhr erzeugt vereinzelt leere Polls.
+    Würde jeder davon zurücksetzen, käme nie ein Zehn-Sekunden-Fenster zustande.
+    Das Produktionsmodell erhält deshalb jedes Dequeue-Ereignis (auch Drain):
+    ein Inhaltsqueue-Paket unterbricht die Folge, erst zwei aufeinanderfolgende
+    Ersatzpakete signalisieren Starvation. So fällt auch ein dauerhaft
+    ausbleibender Encoderoutput ohne Capture-Skip-Signal auf; er wird nicht als
+    Inhaltsrate kalibriert. Explizite Capture-Skips und Wiederaufnahme setzen
+    weiterhin ohne diese Wartebedingung zurück.
+  - Nicht einfach alle Null-Reads als Capture-Uhr zählen: SUBMIX kann stille
+    Blöcke schnell liefern. Keine Phase-Catchup-, Sync-, Codec-, Lautstärke-,
+    Helper- oder Displayänderung. Ein bereits entstandener RTP-Rückstand wird
+    nicht aufgeholt; den Gerätevergleich mit frischer Audiositzung beginnen.
+  - Fake-Uhr-Tests prüfen fünf Minuten Stille plus fünf Minuten Inhalt,
+    schnelle Null-Reads/vereinzelte Klicks, sofortigen Reset eines langsamen
+    Ticks auch ohne neue Frames, frische Wiederaufnahmefenster und unveränderte
+    Inhalts-/Pausenkalibrierung. Fünfminütige Läufe mit ±1 % nichtnuller Capture
+    bilden dieselben Dequeue-Signale wie der Sender ab und prüfen gelernte
+    Tickrichtung, Queue, Drops und Ersatzpakete. Offen bleibt der Gerätetest mit Spotify und
+    YouTube, längerer Stille/Wiederaufnahme sowie extern gemessenem A/V-Versatz
+    über mindestens fünf Minuten; <150 ms ist hiermit nicht belegt.
