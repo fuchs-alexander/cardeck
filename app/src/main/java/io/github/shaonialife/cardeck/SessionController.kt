@@ -1235,8 +1235,10 @@ object SessionController {
         val paused =
             io.github.shaonialife.cardeck.audio.ExitAudioGuard.pauseBeforeRelease(
                 isPlaying = {
+                    // isMusicActive ist bei REMOTE_SUBMIX nicht belegt → zusätzlich Media-Session-Zustand（Re-Review P1）
                     io.github.shaonialife.cardeck.audio.ExitAudioGuard
-                        .isMusicActive(ctx)
+                        .isMusicActive(ctx) ||
+                        MediaSessionsState.nowPlaying?.playing == true
                 },
                 pauseMedia = {
                     io.github.shaonialife.cardeck.audio.ExitAudioGuard
@@ -2482,7 +2484,6 @@ object SessionController {
             // submix 模式收口：释放 UserService 侧 AudioRecord（幂等；即使本回调
             // 丢失，泵线程检测到读端关闭也会自愈）
             sender.onStopped = { runCatching { CarInputClient.service?.stopSubmixAudio() } }
-            sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }
             val started =
                 if (submixFd != null) {
                     sender.start(android.os.ParcelFileDescriptor.AutoCloseInputStream(submixFd))
@@ -2502,6 +2503,9 @@ object SessionController {
                 }
             onAudioSenderChanged?.invoke()
             if (started) {
+                // Hook erst nach erfolgreichem Start: Fehlerpfade in start() rufen stop() und dürften
+                // sonst vorher laufende Musik pausieren（Re-Review P2）
+                sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }
                 maybeResumeAfterRetention()
             } else {
                 // 重连但音频未起来：续播标记作废，避免之后迟到的 PLAY（审查 A2）
