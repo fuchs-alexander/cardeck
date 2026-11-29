@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], shadows = [AacLcEncoderStopRaceTest.BlockedCodec::class])
+@Config(sdk = [31], shadows = [AacLcEncoderStopRaceTest.BlockedCodec::class])
 class AacLcEncoderStopRaceTest {
     // Removing the encode/stop shared monitor must expose release while input is borrowed.
     @Test
