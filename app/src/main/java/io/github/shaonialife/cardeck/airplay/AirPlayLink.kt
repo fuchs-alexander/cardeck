@@ -136,6 +136,15 @@ class AirPlayLink(
     /** 配对库持久化的接收端身份（fw: SavePeer——跨进程/重连的 verify 验签源）。 */
     private var storedReceiverIdentity: ReceiverIdentity? = null
 
+    /** 本轮连接序已用过一次「车机换身份 → 清 receiver 记录重 pair-setup」（每轮最多一次，防循环）。 */
+    private var receiverRepairUsed = false
+
+    /** 本连接 /info 应答里的车机配对身份 pi（明文阶段，与 pair-verify 同一连接——审查 P1）。 */
+    private var infoPi: String? = null
+
+    /** 本次 pairingRound 刚清掉过期 receiver 记录：flow 回调里立即换新连接重 pair-setup。 */
+    private var receiverRepairPending = false
+
     /** pair-setup SRP 密码（车机侧展示的 PIN；null = Rust 回落 "3939"）。 */
     var setupCodeOverride: String? = null
 
@@ -257,6 +266,8 @@ class AirPlayLink(
             System.currentTimeMillis() / 1000 +
             NTP_EPOCH_OFFSET_SECS -
             System.nanoTime() / 1_000_000_000
+        receiverRepairUsed = false
+        receiverRepairPending = false
         val flowHandle = NativeBridge.nativeAirplayFlowBegin(if (noPairingHint) 1 else 0)
         if (flowHandle == 0L) {
             log("AIRPLAY: ⚠ flow 决策机创建失败（so 未加载？）")
@@ -295,7 +306,23 @@ class AirPlayLink(
                                 "{\"op\":\"connectFail\"}"
                             }
                     }
-                    "pairing" -> report = pairingRound(identity)
+                    "pairing" -> {
+                        report = pairingRound(identity)
+                        if (receiverRepairPending) {
+                            // 过期 receiver 记录已清（车机换了配对身份）：同一轮里换新连接，
+                            // 以 peerKnown=0 走一次完整 pair-setup（Rust flow 在 verify 失败后
+                            // 不会自行重配对，会退到明文会话被车机拒流——21:40 实证）
+                            receiverRepairPending = false
+                            log("AIRPLAY: 车机配对身份已变更——换新连接重新 pair-setup（本轮唯一一次）")
+                            close()
+                            report =
+                                if (!cancelled && System.currentTimeMillis() < deadline && ensureConnected(2_000)) {
+                                    pairingRound(identity)
+                                } else {
+                                    "{\"op\":\"pairFail\"}"
+                                }
+                        }
+                    }
                     "setup" -> report = setupRound()
                     "wait" -> {
                         val ms = json.optLong("ms")
@@ -391,6 +418,9 @@ class AirPlayLink(
                 null
             }
 
+        infoPi = null
+        val infoPiAcc = InfoPiReader.ResponseAccumulator()
+
         fun drainAndWrite() {
             // 泵出站 = 裸 RTSP 字节（Rust 已组好），直写 socket 不走 post() 的
             // 协议组包路径（fw: HTTPConnection 写循环）
@@ -465,6 +495,10 @@ class AirPlayLink(
                 return "{\"op\":\"pairFail\"}"
             }
             infoTrace?.accept(buf, n)
+            if (infoPi == null) {
+                infoPiAcc.accept(buf, n)
+                infoPi = infoPiAcc.pi()
+            }
             val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n)) ?: continue
             if (event.isEmpty()) continue
             log("AIRPLAY: pump ev=$event")
@@ -531,6 +565,7 @@ class AirPlayLink(
                 "error" -> {
                     val message = json.optString("message")
                     log("AIRPLAY: 会话事件错误 - $message")
+                    maybeRepairStaleReceiver(message)
                     // 重连场景 403 走这里（pair-verify 泵）——每条 403 都发
                     // 信号（宿主查当前 SSID，不符立即重加入，不等 10 轮节拍）
                     noteForbiddenError(message)
@@ -2423,6 +2458,33 @@ class AirPlayLink(
         if (id.isNotEmpty()) return id
         val ssid = e.ssid.trim()
         return if (ssid.isNotEmpty()) ssid else "default"
+    }
+
+    /**
+     * pair-verify 签名失败且车机 TXT `pi` 与已存 receiverId 不同 → 只删该车机的
+     * receiverId/receiverPub（自身身份/私钥不动），标记本轮重 pair-setup。
+     */
+    private fun maybeRepairStaleReceiver(message: String) {
+        // 键只算一次，stored 直接按同一键从 prefs 读（不用可能按旧键加载的缓存——审查 P3）
+        val key = receiverKey()
+        val prefs = context?.getSharedPreferences("airplay_identity", Context.MODE_PRIVATE) ?: return
+        val storedId = prefs.getString("receiverId:$key", null)
+        // pi 只认当前连接的车机主机（同网其它 AirPlay 设备不算——审查 P2）
+        val currentPi = infoPi ?: ReceiverPairingRepair.piForHost(receiverHost())
+        if (!ReceiverPairingRepair.shouldRepair(message, storedId, currentPi, receiverRepairUsed)) return
+        receiverRepairUsed = true
+        val editor = prefs.edit()
+        ReceiverPairingRepair.keysToRemove(key).forEach { editor.remove(it) }
+        val ok = editor.commit()
+        storedReceiverIdentity = null
+        setupReceiverIdentity = null
+        // 注：若这是唯一一条 receiver 记录，hasAnySavedReceiverIdentity() 在重配对保存前为 false（无害）
+        pairingForbidden = false
+        receiverRepairPending = ok
+        log(
+            "AIRPLAY: 车机配对身份变更 pi=$currentPi（已存 $storedId）——清除「$key」的 receiver 记录 ok=$ok" +
+                if (ok) "，本轮重新 pair-setup" else "（未能写入，不重试）",
+        )
     }
 
     /** fw: SavePeer 持久化（identifier + 长期公钥，按车机分键）。 */

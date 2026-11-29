@@ -23,6 +23,9 @@ object CallStateLogger {
     @Volatile
     private var sco = "off"
 
+    val hfpState: String get() = hfp
+    val scoState: String get() = sco
+
     fun register(
         context: Context,
         log: (String) -> Unit,

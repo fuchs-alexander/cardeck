@@ -390,4 +390,60 @@ class AudioWorkerLifecycleTest {
         assertEquals(0, lateRuns.get())
         assertFalse(lifecycle.running.get())
     }
+
+    // Merge fix-auto-repair-pi × stop-race: Medien-Pause (beforeRouteRelease) läuft genau einmal
+    // direkt nach dem Stop-CAS – vor running=false, Worker-Interrupt und Quellen-/Routenfreigabe;
+    // ein paralleler externer stop() kehrt erst nach Hook + Hostphase zurück.
+    @Test
+    fun beforeStopRunsOnceBeforeUnblockAndConcurrentExternalStopWaitsForIt() {
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val hookEntered = CountDownLatch(1)
+        val releaseHook = CountDownLatch(1)
+        val hookCalls = AtomicInteger(0)
+        val workerInterrupted = CountDownLatch(1)
+        lateinit var lifecycle: AudioWorkerLifecycle
+        lifecycle =
+            AudioWorkerLifecycle(
+                unblock = { order += "unblock" },
+                release = {},
+                log = {},
+                beforeStop = {
+                    hookCalls.incrementAndGet()
+                    order += "hook running=${lifecycle.running.get()}"
+                    hookEntered.countDown()
+                    awaitIgnoringInterrupts(releaseHook)
+                },
+            )
+        assertTrue(
+            lifecycle.start {
+                lifecycle.launch("capture", stopOnExit = false) {
+                    try {
+                        Thread.sleep(10_000)
+                    } catch (_: InterruptedException) {
+                        order += "interrupted"
+                        workerInterrupted.countDown()
+                    }
+                }
+                true
+            },
+        )
+        val first = Thread { lifecycle.stop() }.apply { start() }
+        hookEntered.awaitOrFail()
+        val secondDone = CountDownLatch(1)
+        Thread {
+            lifecycle.stop()
+            order += "second-returned"
+            secondDone.countDown()
+        }.start()
+        assertFalse("externer stop() darf nicht vor dem Hook zurückkehren", secondDone.await(200, TimeUnit.MILLISECONDS))
+        assertFalse("Worker darf während der Pause nicht unterbrochen sein", workerInterrupted.await(0, TimeUnit.MILLISECONDS))
+        releaseHook.countDown()
+        first.join(5_000)
+        secondDone.awaitOrFail()
+        workerInterrupted.awaitOrFail()
+        assertEquals(1, hookCalls.get())
+        assertEquals("hook running=true", order[0])
+        assertTrue(order.indexOf("unblock") > 0)
+        assertTrue(order.indexOf("second-returned") > order.indexOf("unblock"))
+    }
 }

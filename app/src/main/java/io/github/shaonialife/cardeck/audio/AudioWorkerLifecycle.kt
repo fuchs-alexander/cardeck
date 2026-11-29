@@ -15,6 +15,13 @@ internal class AudioWorkerLifecycle(
     private val release: () -> Unit,
     private val log: (String) -> Unit,
     private val joinWarningMillis: Long = 1_000,
+    /**
+     * Läuft genau einmal im Stop-Gewinner, direkt nach dem CAS und VOR running=false,
+     * Worker-Interrupt und [unblock] (Quellen-/Routenfreigabe): Medien zuerst pausieren,
+     * sonst fällt Musik auf den Handy-Lautsprecher (8T 29.11. 21:48). Nicht unter
+     * [publication] oder dem Encoder-Monitor; parallele externe stop() warten über die Hostphase.
+     */
+    private val beforeStop: () -> Unit = {},
 ) {
     val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
@@ -90,11 +97,13 @@ internal class AudioWorkerLifecycle(
             return
         }
         stopOwner.set(true)
-        running.set(false)
-        // Keep source-close / onStopped synchronous: an old sender must not stop the next
-        // session's SUBMIX helper after its caller has already returned and started a new one.
-        val owned = synchronized(publication) { workers.toList() }
+        var owned = emptyList<Thread>()
         try {
+            runCatching { beforeStop() }
+            running.set(false)
+            // Keep source-close / onStopped synchronous: an old sender must not stop the next
+            // session's SUBMIX helper after its caller has already returned and started a new one.
+            owned = synchronized(publication) { workers.toList() }
             owned.forEach { it.interrupt() }
             unblock()
         } finally {

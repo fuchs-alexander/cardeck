@@ -181,7 +181,8 @@ class AudioSender(
         }
     }
 
-    private val lifecycle = AudioWorkerLifecycle(::unblockCapture, ::releaseAfterWorkers, log)
+    private val lifecycle =
+        AudioWorkerLifecycle(::unblockCapture, ::releaseAfterWorkers, log, beforeStop = ::runBeforeRouteRelease)
     private val running get() = lifecycle.running
     private var socket: DatagramSocket? = null
     private var syncSocket: DatagramSocket? = null
@@ -390,6 +391,9 @@ class AudioSender(
      * UserService 侧采集；即使回调丢失，应用读端关闭也会让泵线程自愈。
      */
     var onStopped: (() -> Unit)? = null
+
+    /** Läuft als Erstes in [stop] (auch beim Selbst-Stopp), bevor Route/Lautstärke freigegeben werden. */
+    var beforeRouteRelease: (() -> Unit)? = null
 
     /**
      * 静音手机媒体输出：音频通道激活后声音只从车机出（真 CarPlay 行为）。
@@ -602,6 +606,13 @@ class AudioSender(
      */
     fun stop() {
         lifecycle.stop()
+    }
+
+    /** Erst Medien pausieren, dann Route freigeben – sonst fällt Musik auf den Lautsprecher (8T 21:48). */
+    private fun runBeforeRouteRelease() {
+        val hook = beforeRouteRelease
+        beforeRouteRelease = null
+        runCatching { hook?.invoke() }
     }
 
     /** Synchronous source/host shutdown; never holds the encoder monitor or joins workers. */

@@ -865,6 +865,10 @@ object SessionController {
         // 零状态损失；N 窗超时销毁时应用挪回手机（进程活、Activity 重建一次）。
         // 开关关 → enterDisplayRetention 返回 false → 照旧立即销毁。
         // 已在保留态（onEnded 先触发过）→ 幂等返回 true，不再重复进。
+        if (userInitiated) {
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .clearResume()
+        }
         val keepDisplaysOnTeardown = enterDisplayRetention()
         retireSession(keepDisplays = keepDisplaysOnTeardown)
         // BT 控制会话只在这里（用户终态）退役，socket close 让保活读循环立刻退出：
@@ -1120,6 +1124,7 @@ object SessionController {
     private fun exitDisplayRetention() {
         cancelRetentionTimer()
         if (displayRetentionActive.compareAndSet(true, false)) {
+            retentionJustReused = true
             retentionFailures = 0
             appendLog("SESSION: 保留虚拟屏已复用——退出保留态")
         }
@@ -1170,6 +1175,8 @@ object SessionController {
                     if (retentionShouldDestroy(retentionFailures, max)) {
                         displayRetentionActive.set(false)
                         appendLog("SESSION: 保留期结束（连续 $max 个窗口未恢复）——销毁保留虚拟屏")
+                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                            .clearResume()
                         // 不再等重连：收掉常亮/暗幕，面板仍由我们断电时让手机休眠
                         ScreenDimmer.setSessionActive(false)
                         restorePhoneScreen(sleepIfCarSide = true)
@@ -1202,6 +1209,78 @@ object SessionController {
         retentionTick = null
     }
 
+    /** 保留态屏刚被复用（本轮是保留期内的重连）——音频起来时据此决定是否续播。 */
+    @Volatile
+    private var retentionJustReused = false
+
+    /** 断开时由 CarDeck 自己暂停、且在保留期内重连成功 → 自动续播（仅此情形）。 */
+    private fun maybeResumeAfterRetention() {
+        val reconnect = retentionJustReused
+        retentionJustReused = false
+        if (!io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .consumeResume(reconnect)
+        ) {
+            return
+        }
+        val ctx = appContext ?: return
+        runCatching {
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .playActiveMedia(ctx)
+        }
+        appendLog("AUDIO: 保留期内重连——恢复断开时由 CarDeck 暂停的媒体播放")
+    }
+
+    /**
+     * 停音频采集前先暂停媒体（[ExitAudioGuard]）：SUBMIX/播放捕获一停，媒体输出立即回落手机扬声器
+     * ——2026-11-29 21:48 8T 实测车机拆链后 Spotify 以 30/30 外放 2 分钟。iPhone/Android Auto 断开时同样先暂停。
+     */
+    private fun releaseAudioRouteSafely(reason: String): Boolean {
+        val sender = audioSender
+        lastStopPausedMedia = false
+        lastStopReason = reason
+        sender?.stop() // beforeRouteRelease-Hook pausiert ggf. zuerst（setzt lastStopPausedMedia）
+        audioSender = null
+        return lastStopPausedMedia
+    }
+
+    /** Ergebnis des letzten beforeRouteRelease-Hooks（true = Musik lief und wurde von uns pausiert）。 */
+    @Volatile
+    private var lastStopPausedMedia = false
+
+    @Volatile
+    private var lastStopReason = "采集自停"
+
+    /** AudioSender-Hook：停采集前先暂停正在播放的媒体（含采集自停/异常路径——审查 A3）。 */
+    private fun pauseMediaBeforeRouteRelease() {
+        val ctx = appContext ?: return
+        var focus = -1
+        val paused =
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard.pauseBeforeRelease(
+                isPlaying = {
+                    // isMusicActive ist bei REMOTE_SUBMIX nicht belegt → zusätzlich Media-Session-Zustand（Re-Review P1）
+                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                        .isMusicActive(ctx) ||
+                        MediaSessionsState.nowPlaying?.playing == true
+                },
+                pauseMedia = {
+                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                        .pauseActiveMedia(ctx)
+                },
+                takeFocus = {
+                    focus =
+                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                            .grabAndReleaseFocus(ctx)
+                },
+                // Main-Thread（UI-Trennen）nicht blockieren
+                waitMs = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) 0 else 300,
+            )
+        lastStopPausedMedia = paused
+        if (paused) {
+            appendLog("AUDIO: $lastStopReason——停采集前已暂停媒体（焦点请求结果=$focus），防止回落扬声器外放")
+        }
+        lastStopReason = "采集自停"
+    }
+
     /** 会话结束/新周期开始前彻底退役上一代会话（旧管线泄漏会累积编码器/虚拟显示器，最终 dequeueBuffer -19）。
      *  [keepDisplays]=保留虚拟屏（意外断开的保留态）：跳过 [VirtualLauncher.detach]——
      *  屏与屏上任务原样挂着，下轮 attach 走复用分支（setDisplaySurface 接回新编码
@@ -1225,8 +1304,17 @@ object SessionController {
             // 物理屏兜底恢复：崩溃/异常路径若把面板留在 OFF，这里不会让它烂在黑屏里
             restorePhoneScreen(sleepIfCarSide = false)
         }
-        audioSender?.stop()
-        audioSender = null
+        releaseAudioRouteSafely("会话退役")
+        if (!keepDisplays) {
+            appContext?.let { ctx ->
+                io.github.shaonialife.cardeck.bt.ScoMicPolicy
+                    .clearIfSet(ctx)
+                    ?.let { appendLog(it) }
+            }
+            retentionJustReused = false
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .clearResume()
+        }
         currentSharedSecret = null
         currentAudioHost = null
         if (keepDisplays) {
@@ -2436,6 +2524,17 @@ object SessionController {
                     }
                 }
             onAudioSenderChanged?.invoke()
+            if (started) {
+                // Hook erst nach erfolgreichem Start: Fehlerpfade in start() rufen stop() und dürften
+                // sonst vorher laufende Musik pausieren（Re-Review P2）
+                sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }
+                maybeResumeAfterRetention()
+            } else {
+                // 重连但音频未起来：续播标记作废，避免之后迟到的 PLAY（审查 A2）
+                retentionJustReused = false
+                io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                    .clearResume()
+            }
             if (!started) {
                 audioSender = null
                 // 未成功进入采集循环也显式收口（stop 已触发 onStopped，此处幂等兜底）
@@ -3234,8 +3333,10 @@ object SessionController {
                                                 // （复用路径回连后 retireSession(keep=true) 不碰屏）：
                                                 // ① 停音频采集——submix 挂着 = 手机媒体持续静音；
                                                 // ② 关控制通道——keepAlive/事件 socket 已死，挂着无意义。
-                                                audioSender?.stop()
-                                                audioSender = null
+                                                if (releaseAudioRouteSafely("车机侧断开")) {
+                                                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                                                        .notePausedForRetention()
+                                                }
                                                 currentClient?.cancelled = true
                                                 currentClient?.close()
                                                 currentClient = null
@@ -3248,6 +3349,8 @@ object SessionController {
                                                     AppOrientationCompat.resetAllAsync(ctx, ::appendLog)
                                                 }
                                             }
+                                            // 非保留态：车机拆链同样立即停采集（先暂停媒体，防扬声器外放——审查 A3）
+                                            if (!keepDisplays) releaseAudioRouteSafely("车机侧断开")
                                             // shell 兜底存的系统网络也要在这里还原：车机拆链是
                                             // 最常见的离场方式（熄火），用户未必点「断开」——只挂
                                             // disconnect 一端必遗留（2026-10-23 审阅定谳）。下一轮
