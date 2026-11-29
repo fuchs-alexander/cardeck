@@ -501,3 +501,8 @@
   WiFi 入网挂死（23:25:41 拿到 0x5703 后再无 WIFI 日志）。修法：保留态内不休眠
   （`PhoneScreenPolicy.sleepOnCarSideEnd`），保留期结束再休眠；保留态重连起步
   `retireSession(keepPhoneScreen=true)` 不碰常亮/面板。
+- **Spike H: `debug.cardeck.keep_hfp`**（2026-11-29，仅 debug 包，默认关）：`setprop debug.cardeck.keep_hfp 1`
+  后 `BtProfiles.disconnect` 只断 A2DP/LE，**保留 HFP**，且跳过会连带拆 HFP 的设备级断开兜底；覆盖全部
+  调用方（BT-C 连前、App 内配对后、音频路由自修复）。每次 HFP/SCO 状态变化记
+  `CALL hfp=… sco=… route=… device=… keep_hfp=…`（`bt/CallStateLogger`）。用途：测试车机通话；
+  注意奥迪 MIB3 在 HFP 在线时不开放 CarPlay 窗口（BMW 未验证）。
