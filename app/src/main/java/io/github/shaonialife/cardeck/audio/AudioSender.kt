@@ -395,6 +395,9 @@ class AudioSender(
      */
     var onStopped: (() -> Unit)? = null
 
+    /** Läuft als Erstes in [stop] (auch beim Selbst-Stopp), bevor Route/Lautstärke freigegeben werden. */
+    var beforeRouteRelease: (() -> Unit)? = null
+
     /**
      * 静音手机媒体输出：音频通道激活后声音只从车机出（真 CarPlay 行为）。
      * 依据（实测 2026-10-10）：播放捕获取自 REMOTE_SUBMIX（音量应用点之前），
@@ -626,6 +629,9 @@ class AudioSender(
      */
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
+        // Erst Medien pausieren, dann Route freigeben – sonst fällt Musik auf den Lautsprecher (8T 21:48)
+        runCatching { beforeRouteRelease?.invoke() }
+        beforeRouteRelease = null
         running.set(false)
         val wasSubmix = submixStream != null
         runCatching { submixStream?.close() }

@@ -15,6 +15,19 @@ object ScoMicPolicy {
     const val ACTION_ON = "io.github.shaonialife.cardeck.action.DEBUG_SCO_ON"
     const val ACTION_OFF = "io.github.shaonialife.cardeck.action.DEBUG_SCO_OFF"
 
+    /** Wir haben das Kommunikationsgerät gesetzt (prozessgebunden – beim Sitzungsende wieder lösen, Review C2). */
+    @Volatile
+    var scoSetByUs = false
+        private set
+
+    /** Nur wenn wir SCO gesetzt haben: zurücknehmen. @return Logzeile oder null. */
+    fun clearIfSet(context: Context): String? {
+        if (!scoSetByUs) return null
+        scoSetByUs = false
+        runCatching { (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).clearCommunicationDevice() }
+        return "CALL: SCO-Debug beim Sitzungsende zurückgenommen (clearCommunicationDevice)"
+    }
+
     fun indexOfSco(types: List<Int>): Int? = types.indexOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO).takeIf { it >= 0 }
 
     fun typeName(type: Int): String =
@@ -46,10 +59,13 @@ object ScoMicPolicy {
                 if (idx == null) {
                     "kein BT-SCO-Gerät verfügbar (HFP verbunden? keep_hfp=${HfpPolicy.keepHfp()})"
                 } else {
-                    "setCommunicationDevice(bt_sco)=${am.setCommunicationDevice(devices[idx])}"
+                    val ok = am.setCommunicationDevice(devices[idx])
+                    if (ok) scoSetByUs = true
+                    "setCommunicationDevice(bt_sco)=$ok"
                 }
             } else {
                 am.clearCommunicationDevice()
+                scoSetByUs = false
                 "clearCommunicationDevice()"
             }
         val route = am.communicationDevice?.type?.let { typeName(it) } ?: "none"

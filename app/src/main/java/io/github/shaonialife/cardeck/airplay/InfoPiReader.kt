@@ -23,7 +23,12 @@ internal object InfoPiReader {
         val refSize = b[t + 7].toInt() and 0xFF
         val numObjects = readUInt(b, t + 8, 8).toInt()
         val topObject = readUInt(b, t + 16, 8).toInt()
-        val tableOffset = readUInt(b, t + 24, 8).toInt()
+        val tableOffsetL = readUInt(b, t + 24, 8)
+        // Grenzen gegen kaputte/bösartige Plists（Review B1）
+        if (offsetSize !in 1..8 || refSize !in 1..8) return null
+        if (numObjects <= 0 || numObjects > b.size) return null
+        if (tableOffsetL < 8 || tableOffsetL + numObjects.toLong() * offsetSize > t) return null
+        val tableOffset = tableOffsetL.toInt()
 
         fun objOffset(i: Int): Int {
             require(i in 0 until numObjects)
@@ -53,6 +58,7 @@ internal object InfoPiReader {
         val top = objOffset(topObject)
         if ((b[top].toInt() and 0xFF) shr 4 != 0xD) return null
         val (count, start) = lengthAndStart(top)
+        if (count < 0 || count > numObjects || start.toLong() + 2L * count * refSize > tableOffset) return null
         for (i in 0 until count) {
             val keyRef = readUInt(b, start + i * refSize, refSize).toInt()
             if (stringAt(keyRef) == key) {
@@ -88,12 +94,11 @@ internal object InfoPiReader {
             if (done) return
             buf.write(chunk, 0, len)
             val all = buf.toByteArray()
-            if (all.size > maxBytes) {
-                done = true
+            val headerEnd = indexOf(all, "\r\n\r\n".toByteArray())
+            if (headerEnd < 0) {
+                if (all.size > maxBytes) done = true
                 return
             }
-            val headerEnd = indexOf(all, "\r\n\r\n".toByteArray())
-            if (headerEnd < 0) return
             val header = String(all, 0, headerEnd, Charsets.ISO_8859_1)
             val length =
                 Regex("(?im)^content-length:\\s*(\\d+)")
@@ -106,6 +111,10 @@ internal object InfoPiReader {
                 return
             }
             val bodyStart = headerEnd + 4
+            if (bodyStart + length > maxBytes) {
+                done = true
+                return
+            }
             if (all.size < bodyStart + length) return
             pi = topLevelString(all.copyOfRange(bodyStart, bodyStart + length), "pi")
             done = true

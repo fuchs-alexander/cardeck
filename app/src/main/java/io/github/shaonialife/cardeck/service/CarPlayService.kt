@@ -26,6 +26,9 @@ import io.github.shaonialife.cardeck.util.DebugFileLog
  * 连接逻辑仍运行在 MainActivity 派生的线程里——本服务负责保住进程。
  */
 class CarPlayService : Service() {
+    /** Anzahl Startkommandos dieser Dienstinstanz（Review C1：nur „frisch für Debug gestartet“ darf sich beenden）。 */
+    private var startCommands = 0
+
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
@@ -127,6 +130,7 @@ class CarPlayService : Service() {
             fgsTypes,
         )
         acquireLocks()
+        val firstStart = startCommands++ == 0
         // Debug-Zusatzprobe: BMW-Mikro per SCO ohne Anruf (nur Debug-Build, Auslösung per root am)
         if (intent?.action == io.github.shaonialife.cardeck.bt.ScoMicPolicy.ACTION_ON ||
             intent?.action == io.github.shaonialife.cardeck.bt.ScoMicPolicy.ACTION_OFF
@@ -141,12 +145,14 @@ class CarPlayService : Service() {
                     }.getOrElse { "CALL: SCO-Debugaktion fehlgeschlagen: ${it.message}" },
                 )
             }
-            if (!SessionController.isSessionRunning()) {
-                // ohne Sitzung den Vordergrunddienst nicht stehen lassen
+            if (firstStart) {
+                // nur für diese Aktion gestartet：Vordergrunddienst nicht stehen lassen（Review C1：
+                // einen schon laufenden Dienst – Verbinden/Retention/Sitzung – niemals beenden）
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
+                return START_NOT_STICKY
             }
-            return START_NOT_STICKY
+            return START_STICKY
         }
         // 授权结果在（用户刚确认投屏）时：升级前台类型再创建投影（try/catch 兜底不崩）
         if (pendingProjectionResult != null) {
@@ -286,6 +292,9 @@ class CarPlayService : Service() {
 
     override fun onDestroy() {
         releaseLocks()
+        io.github.shaonialife.cardeck.bt.ScoMicPolicy
+            .clearIfSet(applicationContext)
+            ?.let { fileLog(it) }
         // Android 14+：MediaProjection 与前台的 mediaProjection 类型绑定——
         // 保活服务停止（如用户点「断开连接」）时系统会连带停止投影。
         fileLog(

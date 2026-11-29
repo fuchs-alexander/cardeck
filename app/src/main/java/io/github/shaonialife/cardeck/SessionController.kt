@@ -1214,27 +1214,47 @@ object SessionController {
      */
     private fun releaseAudioRouteSafely(reason: String): Boolean {
         val sender = audioSender
-        val ctx = appContext
+        lastStopPausedMedia = false
+        lastStopReason = reason
+        sender?.stop() // beforeRouteRelease-Hook pausiert ggf. zuerst（setzt lastStopPausedMedia）
+        audioSender = null
+        return lastStopPausedMedia
+    }
+
+    /** Ergebnis des letzten beforeRouteRelease-Hooks（true = Musik lief und wurde von uns pausiert）。 */
+    @Volatile
+    private var lastStopPausedMedia = false
+
+    @Volatile
+    private var lastStopReason = "采集自停"
+
+    /** AudioSender-Hook：停采集前先暂停正在播放的媒体（含采集自停/异常路径——审查 A3）。 */
+    private fun pauseMediaBeforeRouteRelease() {
+        val ctx = appContext ?: return
+        var focus = -1
         val paused =
-            io.github.shaonialife.cardeck.audio.ExitAudioGuard.releaseRoute(
-                captureActive = sender != null && ctx != null,
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard.pauseBeforeRelease(
+                isPlaying = {
+                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                        .isMusicActive(ctx)
+                },
                 pauseMedia = {
-                    ctx?.let {
-                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
-                            .pauseActiveMedia(it)
-                    }
+                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                        .pauseActiveMedia(ctx)
                 },
                 takeFocus = {
-                    ctx?.let {
+                    focus =
                         io.github.shaonialife.cardeck.audio.ExitAudioGuard
-                            .grabAndReleaseFocus(it)
-                    }
+                            .grabAndReleaseFocus(ctx)
                 },
-                stopCapture = { sender?.stop() },
+                // Main-Thread（UI-Trennen）nicht blockieren
+                waitMs = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) 0 else 300,
             )
-        audioSender = null
-        if (paused) appendLog("AUDIO: $reason——已先暂停媒体并收回音频焦点，再停止采集（防扬声器外放）")
-        return paused
+        lastStopPausedMedia = paused
+        if (paused) {
+            appendLog("AUDIO: $lastStopReason——停采集前已暂停媒体（焦点请求结果=$focus），防止回落扬声器外放")
+        }
+        lastStopReason = "采集自停"
     }
 
     /** 会话结束/新周期开始前彻底退役上一代会话（旧管线泄漏会累积编码器/虚拟显示器，最终 dequeueBuffer -19）。
@@ -1261,6 +1281,16 @@ object SessionController {
             restorePhoneScreen(sleepIfCarSide = false)
         }
         releaseAudioRouteSafely("会话退役")
+        if (!keepDisplays) {
+            appContext?.let { ctx ->
+                io.github.shaonialife.cardeck.bt.ScoMicPolicy
+                    .clearIfSet(ctx)
+                    ?.let { appendLog(it) }
+            }
+            retentionJustReused = false
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                .clearResume()
+        }
         currentSharedSecret = null
         currentAudioHost = null
         if (keepDisplays) {
@@ -2452,6 +2482,7 @@ object SessionController {
             // submix 模式收口：释放 UserService 侧 AudioRecord（幂等；即使本回调
             // 丢失，泵线程检测到读端关闭也会自愈）
             sender.onStopped = { runCatching { CarInputClient.service?.stopSubmixAudio() } }
+            sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }
             val started =
                 if (submixFd != null) {
                     sender.start(android.os.ParcelFileDescriptor.AutoCloseInputStream(submixFd))
@@ -2470,7 +2501,14 @@ object SessionController {
                     }
                 }
             onAudioSenderChanged?.invoke()
-            if (started) maybeResumeAfterRetention()
+            if (started) {
+                maybeResumeAfterRetention()
+            } else {
+                // 重连但音频未起来：续播标记作废，避免之后迟到的 PLAY（审查 A2）
+                retentionJustReused = false
+                io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                    .clearResume()
+            }
             if (!started) {
                 audioSender = null
                 // 未成功进入采集循环也显式收口（stop 已触发 onStopped，此处幂等兜底）
@@ -3281,6 +3319,8 @@ object SessionController {
                                                     AppOrientationCompat.resetAllAsync(ctx, ::appendLog)
                                                 }
                                             }
+                                            // 非保留态：车机拆链同样立即停采集（先暂停媒体，防扬声器外放——审查 A3）
+                                            if (!keepDisplays) releaseAudioRouteSafely("车机侧断开")
                                             // shell 兜底存的系统网络也要在这里还原：车机拆链是
                                             // 最常见的离场方式（熄火），用户未必点「断开」——只挂
                                             // disconnect 一端必遗留（2026-10-23 审阅定谳）。下一轮

@@ -10,38 +10,51 @@ import org.junit.Test
  */
 class ExitAudioGuardTest {
     @Test
-    fun pausesAndTakesFocusBeforeReleasingRoute() {
+    fun pausesOnlyWhenMusicIsPlayingThenWaitsUntilStopped() {
         val calls = mutableListOf<String>()
+        var playing = true
+        var clock = 0L
         val paused =
-            ExitAudioGuard.releaseRoute(
-                captureActive = true,
-                pauseMedia = { calls += "pause" },
+            ExitAudioGuard.pauseBeforeRelease(
+                isPlaying = { playing },
+                pauseMedia = {
+                    calls += "pause"
+                    // Player hält erst nach 100 ms an
+                },
                 takeFocus = { calls += "focus" },
-                stopCapture = { calls += "stop" },
+                waitMs = 300,
+                now = { clock },
+                sleep = { ms ->
+                    clock += ms
+                    if (clock >= 100) playing = false
+                },
             )
-        assertEquals(listOf("pause", "focus", "stop"), calls)
+        assertEquals(listOf("pause", "focus"), calls)
         assertEquals(true, paused)
+        assertEquals(true, clock in 100..300)
     }
 
     @Test
-    fun noCaptureNoPause() {
+    fun nothingPlayingNoPauseNoResumeMarker() {
         val calls = mutableListOf<String>()
         val paused =
-            ExitAudioGuard.releaseRoute(false, { calls += "pause" }, { calls += "focus" }, { calls += "stop" })
-        assertEquals(listOf("stop"), calls)
+            ExitAudioGuard.pauseBeforeRelease({ false }, { calls += "pause" }, { calls += "focus" }, 300, { 0L }, { })
+        assertEquals(emptyList<String>(), calls)
         assertEquals(false, paused)
     }
 
     @Test
-    fun pauseFailureStillStopsCapture() {
-        val calls = mutableListOf<String>()
-        ExitAudioGuard.releaseRoute(
-            true,
-            { throw IllegalStateException("x") },
-            { calls += "focus" },
-            { calls += "stop" },
-        )
-        assertEquals(listOf("focus", "stop"), calls)
+    fun waitIsBoundedWhenPlayerIgnoresPause() {
+        var clock = 0L
+        ExitAudioGuard.pauseBeforeRelease({ true }, { }, { }, 300, { clock }, { clock += it })
+        assertEquals(true, clock in 300..400)
+    }
+
+    @Test
+    fun pauseFailureDoesNotThrow() {
+        val paused =
+            ExitAudioGuard.pauseBeforeRelease({ true }, { throw IllegalStateException("x") }, { }, 0, { 0L }, { })
+        assertEquals(true, paused)
     }
 }
 

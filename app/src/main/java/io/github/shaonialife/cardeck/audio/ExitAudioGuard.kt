@@ -15,20 +15,30 @@ import android.view.KeyEvent
  * ebenfalls, kein Auto-Resume wie bei transientem Verlust), danach die Aufnahme/Route freigeben.
  */
 object ExitAudioGuard {
-    /** @return true, wenn pausiert wurde (Aufnahme war aktiv). */
-    fun releaseRoute(
-        captureActive: Boolean,
+    /**
+     * Vor jeder Freigabe der Audio-Route (AudioSender.stop, auch Selbst-Stopp): nur wenn tatsächlich Musik
+     * läuft, PAUSE senden + Fokus nehmen und bis [waitMs] warten, bis die Wiedergabe steht (Binder-Latenz).
+     * @return true = wir haben pausiert (Grundlage für das spätere Fortsetzen).
+     */
+    fun pauseBeforeRelease(
+        isPlaying: () -> Boolean,
         pauseMedia: () -> Unit,
         takeFocus: () -> Unit,
-        stopCapture: () -> Unit,
+        waitMs: Long,
+        now: () -> Long = { android.os.SystemClock.uptimeMillis() },
+        sleep: (Long) -> Unit = { Thread.sleep(it) },
     ): Boolean {
-        if (captureActive) {
-            runCatching(pauseMedia)
-            runCatching(takeFocus)
+        if (!runCatching(isPlaying).getOrDefault(false)) return false
+        runCatching(pauseMedia)
+        runCatching(takeFocus)
+        val deadline = now() + waitMs
+        while (runCatching(isPlaying).getOrDefault(false) && now() < deadline) {
+            sleep(minOf(50L, deadline - now()))
         }
-        stopCapture()
-        return captureActive
+        return true
     }
+
+    fun isMusicActive(context: Context): Boolean = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).isMusicActive
 
     /** CarDeck hat beim Verbindungsabbruch (Retention) selbst pausiert → beim Wiederaufbau fortsetzen. */
     @Volatile
@@ -62,7 +72,7 @@ object ExitAudioGuard {
     }
 
     /** Dauerhaften Fokus kurz nehmen und wieder abgeben: Fokusverlust LOSS pausiert ohne Auto-Resume. */
-    fun grabAndReleaseFocus(context: Context) {
+    fun grabAndReleaseFocus(context: Context): Int {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val req =
             AudioFocusRequest
@@ -75,8 +85,10 @@ object ExitAudioGuard {
                         .build(),
                 ).setOnAudioFocusChangeListener { }
                 .build()
-        if (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        val result = am.requestAudioFocus(req)
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             am.abandonAudioFocusRequest(req)
         }
+        return result
     }
 }
