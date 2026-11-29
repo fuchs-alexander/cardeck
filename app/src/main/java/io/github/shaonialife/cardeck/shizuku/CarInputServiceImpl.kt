@@ -1582,6 +1582,16 @@ class CarInputServiceImpl(
         surface: Surface,
         trusted: Boolean,
     ): Int {
+        // Altlast räumen: gleichnamige eigene Displays (z. B. FLAG_PRIVATE-Dock, das die App nach einem
+        // Absturz nicht sieht) samt per-display-Wakelock freigeben – sonst bleibt Displaygruppe 0 wach
+        val owned =
+            synchronized(virtualDisplays) {
+                virtualDisplays.mapValues { runCatching { it.value.display?.name }.getOrNull() }
+            }
+        StaleDisplayPolicy.sameNameIds(owned, name).forEach { staleId ->
+            fileLog("createDisplay $name: gleichnamiges Alt-Display #$staleId freigeben (Altlast)")
+            releaseDisplay(staleId)
+        }
         return try {
             fileLog("createDisplay $name ${width}x$height@$dpi start")
             // 关键：必须用「shell 包的 Context」——系统检查 packageName 与调用 uid(2000) 匹配，
