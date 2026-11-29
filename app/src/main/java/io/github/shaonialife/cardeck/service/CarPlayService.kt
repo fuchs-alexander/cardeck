@@ -127,6 +127,27 @@ class CarPlayService : Service() {
             fgsTypes,
         )
         acquireLocks()
+        // Debug-Zusatzprobe: BMW-Mikro per SCO ohne Anruf (nur Debug-Build, Auslösung per root am)
+        if (intent?.action == io.github.shaonialife.cardeck.bt.ScoMicPolicy.ACTION_ON ||
+            intent?.action == io.github.shaonialife.cardeck.bt.ScoMicPolicy.ACTION_OFF
+        ) {
+            val on = intent.action == io.github.shaonialife.cardeck.bt.ScoMicPolicy.ACTION_ON
+            val app = applicationContext
+            Bg.run("debug-sco") {
+                fileLog(
+                    runCatching {
+                        io.github.shaonialife.cardeck.bt.ScoMicPolicy
+                            .apply(app, on)
+                    }.getOrElse { "CALL: SCO-Debugaktion fehlgeschlagen: ${it.message}" },
+                )
+            }
+            if (!SessionController.isSessionRunning()) {
+                // ohne Sitzung den Vordergrunddienst nicht stehen lassen
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         // 授权结果在（用户刚确认投屏）时：升级前台类型再创建投影（try/catch 兜底不崩）
         if (pendingProjectionResult != null) {
             upgradeToProjection()

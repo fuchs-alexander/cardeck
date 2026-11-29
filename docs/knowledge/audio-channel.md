@@ -53,3 +53,11 @@
   feedback sampleTime 按实时流逝，我方暂停限流（1/10 速）使 ts 落后其相位数百秒
   （日志「车机缓冲≈-462289ms」）；调试开关 `audio_pause_throttle=0`、
   `audio_ts_base=phase`、`audio_phase_lead_ms`（`DebugAudioSettings`）。
+- **断开时先暂停媒体，保留期内重连自动续播**（2026-11-29 8T）：SUBMIX/播放捕获一停，媒体立刻回落手机扬声器
+  （21:48 Spotify 30/30 外放 2 分钟）。`ExitAudioGuard`：停采集前 MEDIA_PAUSE + 抢/放永久音频焦点；仅当
+  CarDeck 自己暂停且保留期内重连成功时 MEDIA_PLAY 续播。另：21:48 同时有原生崩溃（audio-capture 线程
+  AacLcEncoder→DirectByteBuffer.put SIGSEGV，停采集竞态），归 Ton-Session。
+- **调试：BMW 话筒经 SCO（无通话）**：`setprop debug.cardeck.keep_hfp 1` 后
+  `su -c 'am start-foreground-service -n io.github.shaonialife.cardeck/.service.CarPlayService -a io.github.shaonialife.cardeck.action.DEBUG_SCO_ON'`
+  （`…DEBUG_SCO_OFF` 撤销）；日志 `CALL hfp=… sco=… route=… action=… mode=… inputs=[…]`。待测：SCO 开启时
+  SUBMIX 媒体流是否被车机降级/暂停（看 AUDIO 推流 pps/非零率与车机侧听感）。
