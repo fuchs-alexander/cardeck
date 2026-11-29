@@ -22,6 +22,9 @@ object AutoStopPolicy {
 
         /** 没有会话：只收起被 startService 拉起的空服务。 */
         STOP_IDLE_SERVICE,
+
+        /** 推流仍在进行：ACL 断开不是下车（BMW 无线 CarPlay 期间会主动断 BT，2026-11-29 实测）。 */
+        IGNORE_STREAMING,
     }
 
     @Volatile
@@ -52,7 +55,8 @@ object AutoStopPolicy {
     fun shouldStopAfterGrace(
         token: Long,
         sessionRunning: Boolean,
-    ): Boolean = token == aclGeneration && decide(sessionRunning) == Decision.STOP_SESSION
+        streaming: Boolean = false,
+    ): Boolean = token == aclGeneration && decide(sessionRunning, streaming) == Decision.STOP_SESSION
 
     /** 下车宽限期（kopfloser Betrieb：短暂 ACL/HFP 抖动不应结束会话）。 */
     const val STOP_GRACE_MS = 10_000L
@@ -64,14 +68,19 @@ object AutoStopPolicy {
 
     val isEstablished: Boolean get() = establishedThisRound
 
-    fun decide(sessionRunning: Boolean): Decision = decide(sessionRunning, establishedThisRound)
+    fun decide(
+        sessionRunning: Boolean,
+        streaming: Boolean = false,
+    ): Decision = decide(sessionRunning, establishedThisRound, streaming)
 
     fun decide(
         sessionRunning: Boolean,
         establishedThisRound: Boolean,
+        streaming: Boolean = false,
     ): Decision =
         when {
             !sessionRunning -> Decision.STOP_IDLE_SERVICE
+            streaming -> Decision.IGNORE_STREAMING
             establishedThisRound -> Decision.STOP_SESSION
             else -> Decision.IGNORE_NOT_ESTABLISHED
         }

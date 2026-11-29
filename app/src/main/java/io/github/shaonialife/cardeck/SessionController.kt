@@ -15,6 +15,7 @@ import io.github.shaonialife.cardeck.airplay.AirPlayLink
 import io.github.shaonialife.cardeck.audio.AudioProfile
 import io.github.shaonialife.cardeck.audio.AudioSender
 import io.github.shaonialife.cardeck.audio.AudioTuning
+import io.github.shaonialife.cardeck.bt.AutoConnectPrefs
 import io.github.shaonialife.cardeck.bt.AutoStopPolicy
 import io.github.shaonialife.cardeck.bt.BtProfiles
 import io.github.shaonialife.cardeck.bt.BtSessionGate
@@ -757,6 +758,10 @@ object SessionController {
      * 「启动连接」主体（权限检查由 Activity 完成后调用）：前台保活服务 + 双向蓝牙。
      * 幂等：已有会话时 BT 组件的 start() 自行短路，不会双开。
      */
+
+    /** 视频推流是否在进行（AutoStop：推流中 ACL 断开不算下车）。 */
+    fun isStreaming(): Boolean = videoSender?.isRunning == true
+
     fun startConnection(context: Context) {
         // Debug-Vorschau (PreviewGate): CarPlay hat Vorrang – eine laufende Vorschau
         // wird beendet. Asynchron, damit der UI-Thread nicht blockiert; Displays baut
@@ -1165,7 +1170,20 @@ object SessionController {
                         // 不再等重连：收掉常亮/暗幕，面板仍由我们断电时让手机休眠
                         ScreenDimmer.setSessionActive(false)
                         restorePhoneScreen(sleepIfCarSide = true)
-                        Bg.run("retention-destroy") { VirtualLauncher.detach() }
+                        val autoConnect = AutoConnectPrefs.enabled(ctx)
+                        Bg.run("retention-destroy") {
+                            VirtualLauncher.detach()
+                            // 上车自动连接开着：车机已走（保留期内未重连）→ 屏销毁后彻底收起会话与
+                            // 服务，停掉整夜的 BT-C 重试（2026-11-29 8T：12h 前台服务约 1460 mAh）；
+                            // 下次车机 ACL 连入由 CarBluetoothReceiver 冷启动新会话。
+                            // 必须排在 detach 之后：否则 disconnect 见屏仍在会再次进入保留态。
+                            if (autoConnect) {
+                                retentionHandler.post {
+                                    appendLog("SESSION: 保留期结束且已开「上车自动连接」——收起会话与保活服务，等待车机下次连入")
+                                    disconnect(ctx)
+                                }
+                            }
+                        }
                         return
                     }
                     appendLog("SESSION: 保留期重试窗口 $retentionFailures/$max 未恢复，继续等待")

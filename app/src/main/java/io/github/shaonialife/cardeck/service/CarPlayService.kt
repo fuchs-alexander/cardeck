@@ -70,7 +70,7 @@ class CarPlayService : Service() {
         // 下车：车机蓝牙 ACL 断开（由 startService 投递——服务在跑时进程已是前台服务态，
         // 不受后台启动限制）。disconnect 内部会 stopService → onDestroy。
         if (intent?.action == ACTION_AUTO_STOP_SESSION) {
-            when (AutoStopPolicy.decide(SessionController.isSessionRunning())) {
+            when (AutoStopPolicy.decide(SessionController.isSessionRunning(), SessionController.isStreaming())) {
                 AutoStopPolicy.Decision.STOP_SESSION -> {
                     // 宽限期去抖（无头场景）：短暂 ACL/HFP 抖动后车机会重新连入——期间有 ACL
                     // 连入或新一轮连接即作废；真下车时车机熄火，WiFi 侧会话也会自行结束。
@@ -80,7 +80,12 @@ class CarPlayService : Service() {
                     android.os
                         .Handler(android.os.Looper.getMainLooper())
                         .postDelayed({
-                            if (AutoStopPolicy.shouldStopAfterGrace(token, SessionController.isSessionRunning())) {
+                            if (AutoStopPolicy.shouldStopAfterGrace(
+                                    token,
+                                    SessionController.isSessionRunning(),
+                                    SessionController.isStreaming(),
+                                )
+                            ) {
                                 fileLog("SVC: 宽限期内车机未重连——收起会话")
                                 SessionController.disconnect(app)
                             } else {
@@ -90,6 +95,8 @@ class CarPlayService : Service() {
                 }
                 // 从未建立 CarPlay：ACL 断开是自身 RFCOMM 重试/车机拆链的抖动，
                 // 不是下车——保持会话与重试（服务已是前台态，无需重新 startForeground）
+                AutoStopPolicy.Decision.IGNORE_STREAMING ->
+                    fileLog("SVC: 收到「下车自动结束」——推流仍在进行（车机无线 CarPlay 期间会断 BT），忽略")
                 AutoStopPolicy.Decision.IGNORE_NOT_ESTABLISHED ->
                     fileLog("SVC: 收到「下车自动结束」——本轮尚未建立 CarPlay，视为 ACL 抖动，忽略（继续重试）")
                 AutoStopPolicy.Decision.STOP_IDLE_SERVICE -> {
