@@ -963,19 +963,32 @@ class CarInputServiceImpl(
 
     /** 单活动采集实例（submix 输入激活期间系统把媒体策略整体路由走）。 */
     @Volatile
-    private var submixCapture: SubmixCapture? = null
+    private var submixCapture: SubmixSource? = null
 
     private val submixLock = Any()
+
+    private interface SubmixSource {
+        fun openPipe(): ParcelFileDescriptor
+
+        fun describe(): String
+
+        fun close()
+    }
 
     override fun startSubmixAudio(sampleRate: Int): ParcelFileDescriptor? =
         try {
             synchronized(submixLock) {
                 submixCapture?.close()
-                SubmixCapture(sampleRate)
-                    .also { capture ->
-                        submixCapture = capture
-                        fileLog("SUBMIX: 采集就绪 ${capture.describe()}")
-                    }.openPipe()
+                (
+                    if (submixUsesShellProcess(android.os.Process.myUid())) {
+                        ShellSubmixCapture(sampleRate)
+                    } else {
+                        SubmixCapture(sampleRate)
+                    }
+                ).also { capture ->
+                    submixCapture = capture
+                    fileLog("SUBMIX: 采集就绪 ${capture.describe()}")
+                }.openPipe()
             }
         } catch (t: Throwable) {
             synchronized(submixLock) {
@@ -990,6 +1003,80 @@ class CarInputServiceImpl(
         synchronized(submixLock) {
             submixCapture?.close()
             submixCapture = null
+        }
+    }
+
+    /** Root Shizuku uses a genuine shell process without the inbound app Binder identity. */
+    private inner class ShellSubmixCapture(
+        private val sampleRate: Int,
+    ) : SubmixSource {
+        private val helper =
+            SubmixAudioProcess.start(context.applicationInfo.sourceDir, sampleRate, ::fileLog)
+        private val closed =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
+        private var pipeWrite: ParcelFileDescriptor? = null
+
+        override fun describe(): String = "shell helper uid=2000 rate=$sampleRate PCM16LE stereo"
+
+        @Synchronized
+        override fun openPipe(): ParcelFileDescriptor {
+            check(!closed.get()) { "Shell submix closed" }
+            val pipe = ParcelFileDescriptor.createPipe()
+            pipeWrite = pipe[1]
+            try {
+                Thread({
+                    try {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                            helper.pcm.copyTo(output, sampleRate / 50 * 4)
+                        }
+                    } catch (error: Exception) {
+                        if (!closed.get()) fileLog("SUBMIX: helper pipe ended: ${describeCause(error)}")
+                    } finally {
+                        close()
+                    }
+                }, "submix-helper-pipe").apply {
+                    isDaemon = true
+                    start()
+                }
+                // Detect a dead app reader even while the audio source is paused and copyTo()
+                // is waiting for PCM. Polling a pipe's write end reports POLLERR on reader EOF.
+                Thread({
+                    try {
+                        val fd =
+                            android.system.StructPollfd().apply {
+                                this.fd = pipe[1].fileDescriptor
+                                events = 0
+                            }
+                        val errors =
+                            android.system.OsConstants.POLLERR or
+                                android.system.OsConstants.POLLHUP or android.system.OsConstants.POLLNVAL
+                        while (!closed.get()) {
+                            android.system.Os.poll(arrayOf(fd), 1000)
+                            if (fd.revents.toInt() and errors != 0) break
+                        }
+                    } catch (error: Exception) {
+                        if (!closed.get()) fileLog("SUBMIX: helper pipe monitor: ${describeCause(error)}")
+                    } finally {
+                        close()
+                    }
+                }, "submix-helper-reader").apply {
+                    isDaemon = true
+                    start()
+                }
+                return pipe[0]
+            } catch (error: Throwable) {
+                runCatching { pipe[0].close() }
+                runCatching { pipe[1].close() }
+                throw error
+            }
+        }
+
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            runCatching { pipeWrite?.close() }
+            helper.close()
         }
     }
 
@@ -1008,7 +1095,7 @@ class CarInputServiceImpl(
     @android.annotation.SuppressLint("MissingPermission", "WrongConstant")
     private inner class SubmixCapture(
         sampleRate: Int,
-    ) {
+    ) : SubmixSource {
         private val record: android.media.AudioRecord
         private var pipeWrite: ParcelFileDescriptor? = null
         private var pump: Thread? = null
@@ -1057,11 +1144,11 @@ class CarInputServiceImpl(
             record = created
         }
 
-        fun describe(): String = "rate=${record.sampleRate} buffer=${record.bufferSizeInFrames}f state=${record.state}"
+        override fun describe(): String = "rate=${record.sampleRate} buffer=${record.bufferSizeInFrames}f state=${record.state}"
 
         /** 新建管道并确保采集在跑；返回读端给应用。 */
         @Synchronized
-        fun openPipe(): ParcelFileDescriptor {
+        override fun openPipe(): ParcelFileDescriptor {
             if (closed.get()) throw java.io.IOException("submix capture closed")
             val pipe = ParcelFileDescriptor.createPipe()
             if (record.recordingState != android.media.AudioRecord.RECORDSTATE_RECORDING) {
@@ -1103,7 +1190,7 @@ class CarInputServiceImpl(
             return pipe[0]
         }
 
-        fun close() {
+        override fun close() {
             if (!closed.compareAndSet(false, true)) return
             runCatching { record.stop() }
             runCatching { record.release() }
