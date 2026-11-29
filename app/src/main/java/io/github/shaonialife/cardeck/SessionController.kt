@@ -1180,6 +1180,34 @@ object SessionController {
         retentionTick = null
     }
 
+    /**
+     * 停音频采集前先暂停媒体（[ExitAudioGuard]）：SUBMIX/播放捕获一停，媒体输出立即回落手机扬声器
+     * ——2026-11-29 21:48 8T 实测车机拆链后 Spotify 以 30/30 外放 2 分钟。iPhone/Android Auto 断开时同样先暂停。
+     */
+    private fun releaseAudioRouteSafely(reason: String) {
+        val sender = audioSender
+        val ctx = appContext
+        val paused =
+            io.github.shaonialife.cardeck.audio.ExitAudioGuard.releaseRoute(
+                captureActive = sender != null && ctx != null,
+                pauseMedia = {
+                    ctx?.let {
+                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                            .pauseActiveMedia(it)
+                    }
+                },
+                takeFocus = {
+                    ctx?.let {
+                        io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                            .grabAndReleaseFocus(it)
+                    }
+                },
+                stopCapture = { sender?.stop() },
+            )
+        audioSender = null
+        if (paused) appendLog("AUDIO: $reason——已先暂停媒体并收回音频焦点，再停止采集（防扬声器外放）")
+    }
+
     /** 会话结束/新周期开始前彻底退役上一代会话（旧管线泄漏会累积编码器/虚拟显示器，最终 dequeueBuffer -19）。
      *  [keepDisplays]=保留虚拟屏（意外断开的保留态）：跳过 [VirtualLauncher.detach]——
      *  屏与屏上任务原样挂着，下轮 attach 走复用分支（setDisplaySurface 接回新编码
@@ -1203,8 +1231,7 @@ object SessionController {
             // 物理屏兜底恢复：崩溃/异常路径若把面板留在 OFF，这里不会让它烂在黑屏里
             restorePhoneScreen(sleepIfCarSide = false)
         }
-        audioSender?.stop()
-        audioSender = null
+        releaseAudioRouteSafely("会话退役")
         currentSharedSecret = null
         currentAudioHost = null
         if (keepDisplays) {
@@ -3208,8 +3235,7 @@ object SessionController {
                                                 // （复用路径回连后 retireSession(keep=true) 不碰屏）：
                                                 // ① 停音频采集——submix 挂着 = 手机媒体持续静音；
                                                 // ② 关控制通道——keepAlive/事件 socket 已死，挂着无意义。
-                                                audioSender?.stop()
-                                                audioSender = null
+                                                releaseAudioRouteSafely("车机侧断开")
                                                 currentClient?.cancelled = true
                                                 currentClient?.close()
                                                 currentClient = null
