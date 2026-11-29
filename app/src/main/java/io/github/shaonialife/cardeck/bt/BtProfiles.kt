@@ -101,19 +101,24 @@ object BtProfiles {
             } catch (_: SecurityException) {
                 return emptyList()
             }
-        val before = connectedNames(context, address)
-        if (before.isEmpty()) return emptyList()
-        for (id in profiles) {
-            if (profileName(id) !in before) continue
+        val keepHfp = HfpPolicy.keepHfp()
+        val onlineIds = profiles.filter { profileName(it) in connectedNames(context, address) }
+        val targets = HfpPolicy.profilesToDisconnect(onlineIds, keepHfp)
+        if (targets.isEmpty()) return emptyList()
+        for (id in targets) {
             proxy(context, id)?.let { disconnectProfile(it, device) }
         }
-        if (!awaitDisconnected(context, address, 1_500L)) {
+        val targetNames = targets.map { profileName(it) }
+        if (!awaitDisconnected(context, address, 1_500L, targetNames) &&
+            HfpPolicy.allowDeviceLevelDisconnect(keepHfp)
+        ) {
             // 配置级断开未生效（个别 ROM 限流）：设备级断开兜底（@hide，同样只要求
             // BLUETOOTH_CONNECT）。车载/耳机当前连接的设备可能被一并断开，属预期。
+            // keep_hfp（调试）时跳过：设备级断开会连 HFP 一起拆掉。
             runCatching { BluetoothDevice::class.java.getMethod("disconnect").invoke(device) }
-            awaitDisconnected(context, address, 500L)
+            awaitDisconnected(context, address, 500L, targetNames)
         }
-        return before
+        return targetNames
     }
 
     /** 断开后仍在线的配置文件（用于日志判断是否真的断开）。 */
@@ -126,17 +131,20 @@ object BtProfiles {
         context: Context,
         address: String,
         timeoutMillis: Long,
+        targetNames: List<String>,
     ): Boolean {
+        // 只看本次要断的配置文件（keep_hfp 时 HFP 刻意保留在线）
+        fun done() = connectedNames(context, address).none { it in targetNames }
         val deadline = SystemClock.uptimeMillis() + timeoutMillis
         while (SystemClock.uptimeMillis() < deadline) {
-            if (connectedNames(context, address).isEmpty()) return true
+            if (done()) return true
             try {
                 Thread.sleep(120)
             } catch (_: InterruptedException) {
                 return false
             }
         }
-        return connectedNames(context, address).isEmpty()
+        return done()
     }
 
     private fun proxy(

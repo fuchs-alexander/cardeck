@@ -163,6 +163,9 @@ object SessionController {
         // 完整触摸日志开关（默认关=5s 汇总）：静态标志从偏好初始化，进程冷启动也要生效
         // （单一事实源 = TouchRouter.fullLogEnabled——车机面板开关由 setter 实时更新）
         TouchRouter.fullLogEnabled = DisplayPrefs.touchFullLog(appContext!!)
+        // Spike H：HFP/SCO 状态变化 → 「CALL hfp=… sco=… route=…」（进程级一次）
+        io.github.shaonialife.cardeck.bt.CallStateLogger
+            .register(appContext!!, ::appendLog)
     }
 
     /** 追加一行日志：logcat + 文件 + 进程级缓冲 + 挂屏渲染（增量行直送）。任意线程可调。 */
