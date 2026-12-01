@@ -139,4 +139,6 @@
     <string name="layout_dock_theme_desc" formatted="false">BMW ID6: нейтральные чёрно-серые цвета и красная рамка выбора; ширина дока по умолчанию 70%, если вы не сохранили свою.</string>
     <string name="layout_dock_quick_access">Применить быстрый доступ</string>
     <string name="layout_dock_quick_access_desc">Добавляет установленные Google Maps, Spotify и YouTube на главный экран (только добавляет, ничего не удаляет). Google Maps становится картой по умолчанию, если другая не задана.</string>
+    <string name="layout_display_video_lipsync">Задержка видео для синхронизации губ</string>
+    <string name="layout_display_video_lipsync_desc">Задерживает изображение, только когда активно видеоприложение (YouTube и др.) и звук идёт через автомобиль, чтобы губы совпадали со звуком. Музыка, навигация и главный экран не затрагиваются (без дополнительной задержки касаний). Применяется сразу во время подключения, с плавным переходом.</string>
 </resources>

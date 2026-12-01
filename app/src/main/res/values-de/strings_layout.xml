@@ -139,4 +139,6 @@
     <string name="layout_dock_theme_desc" formatted="false">BMW ID6: neutrales Schwarz/Grau, rote Auswahl. Das Dock ist standardmäßig 70 % breit, solange keine eigene Breite gespeichert ist.</string>
     <string name="layout_dock_quick_access">Schnellzugriffe übernehmen</string>
     <string name="layout_dock_quick_access_desc">Legt die installierten Apps Google Maps, Spotify und YouTube auf den Startbildschirm (nur hinzufügen, nichts entfernen). Google Maps wird Standardkarte, wenn keine andere gesetzt ist.</string>
+    <string name="layout_display_video_lipsync">Video-Verzögerung für Lippensynchronität</string>
+    <string name="layout_display_video_lipsync_desc">Verzögert das Bild nur, wenn eine Video-App (YouTube u. a.) aktiv ist und der Ton über das Auto läuft, damit Lippen und Ton übereinstimmen. Musik, Navigation und Startbildschirm bleiben unverändert (keine zusätzliche Touch-Verzögerung). Wirkt während der Verbindung sofort, mit sanftem Übergang.</string>
 </resources>

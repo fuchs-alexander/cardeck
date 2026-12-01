@@ -399,6 +399,20 @@ object VirtualLauncher {
     var gridDisplayId: Int = -1
         private set
 
+    /**
+     * 车机侧前台应用包名（唇同步判定用的轻量启发式，不跑 dumpsys）：launchApp 成功时置，
+     * 回桌面/仪表盘（goGrid）、GridActivity 回前台、detach 时清空。
+     * 视频应用的播放态另有媒体会话兜底（VideoLipSyncPolicy）。
+     */
+    @Volatile
+    var foregroundAppPackage: String? = null
+        private set
+
+    /** GridActivity 回到前台 = 车机侧不再是第三方应用。 */
+    fun markGridForeground() {
+        foregroundAppPackage = null
+    }
+
     /** 视频流画布尺寸（桌面壁纸切片的 aspectFill 映射基准）。 */
     @Volatile
     var streamWidthPx: Int = 0
@@ -1456,6 +1470,7 @@ object VirtualLauncher {
     }
 
     fun detach() {
+        foregroundAppPackage = null
         ScreenDimmer
             .detach()
         // 还原方向策略（false = 跟随应用请求，系统默认）。
@@ -1585,6 +1600,7 @@ object VirtualLauncher {
      *  同步等 shell 最坏 8s 超时足以 ANR（2026-10-21 实测触发主线程调用告警）。 */
     fun goGrid() {
         val grid = if (gridDisplayId >= 0) gridDisplayId else appDisplayId
+        foregroundAppPackage = null
         val pkg = appContextRef?.packageName ?: return
         Bg.run("go-grid") {
             if (!startOn(grid, "$pkg/${GridActivity::class.java.name}")) Log.w(TAG, "回桌面失败")
@@ -2449,12 +2465,13 @@ object VirtualLauncher {
             // 显式点击（grid 图标 / dock 图标）才上 dock 栏（自动拉起不上，同地图行为）
             synchronized(runningApps) { runningApps.add(component) }
             notifyRunningAppsChanged()
+            foregroundAppPackage = component.packageName
             return true
         }
         // 地图应用 → 地图屏全屏（任务常驻地图屏；从桌面 grid 点击同样去地图屏，
         // 与仪表盘共用同一任务，导航状态不丢）
         if (isMapPackage(component.packageName) && mapDisplayId >= 0) {
-            return launchMapOnMapDisplay(component)
+            return launchMapOnMapDisplay(component).also { if (it) foregroundAppPackage = component.packageName }
         }
         val targetDisplay = appDisplayId
         // 目标屏已有该包任务 → 普通启动带回前台（复用，保留任务栈）；任务查询共用
@@ -2493,6 +2510,7 @@ object VirtualLauncher {
             "LAUNCH(${component.packageName}): disp=$targetDisplay ok=$ok out=${result.output.take(80)}",
         )
         if (ok) {
+            foregroundAppPackage = component.packageName
             synchronized(runningApps) { runningApps.add(component) }
             notifyRunningAppsChanged()
             // 仪表盘/全屏地图/固定应用全屏中打开普通应用：全部退出并隐藏叠加层，

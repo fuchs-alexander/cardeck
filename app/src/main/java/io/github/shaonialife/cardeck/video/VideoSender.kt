@@ -53,6 +53,13 @@ class VideoSender(
     private val keepAliveWithStats: Boolean = false,
     private val avcProfile: Int? = null,
     private val avcLevel: Int? = null,
+    /**
+     * 视频唇同步（null = 关闭，纯直通）：视频应用活跃时把已编码帧延后 X ms、PTS 同加 X，
+     * 逻辑在 [VideoDelayScheduler]/[VideoLipSyncPolicy]，本类只做泵。
+     */
+    private val lipSync: VideoLipSyncController? = null,
+    /** debug `video_pts_offset_ms`：只加 PTS 偏移不缓冲（推流启动时读取，本轮不变）。 */
+    private val ptsOffsetMs: Int = 0,
 ) {
     private val width: Int = (width / 2) * 2
     private val height: Int = (height / 2) * 2
@@ -72,6 +79,17 @@ class VideoSender(
 
     @Volatile
     private var framesSent = 0L
+
+    /** 已编码、待（延后）发送的一帧。 */
+    private class PendingFrame(
+        val annexB: ByteArray,
+        val keyFrame: Boolean,
+    )
+
+    /** 唇同步延迟队列（只在 drain 线程访问）。 */
+    private val delayQueue = VideoDelayScheduler<PendingFrame>(ptsOffsetUs = ptsOffsetMs * 1_000L)
+
+    private fun nowUs(): Long = System.nanoTime() / 1_000L
 
     /** 推流是否活跃（静默降噪守卫判断用：start 失败时保持 false）。 */
     val isRunning: Boolean get() = running.get()
@@ -222,10 +240,15 @@ class VideoSender(
         val output = socket?.getOutputStream() ?: return
         val bufferInfo = MediaCodec.BufferInfo()
         try {
+            if (ptsOffsetMs != 0) log("VIDEO: debug PTS 偏移 ${ptsOffsetMs}ms（只改时间戳、不缓冲）")
             while (running.get()) {
+                updateLipSyncTarget()
+                flushDueFrames(output)
+                // 有排队帧时按最近到期时刻缩短等待（发送抖动 ≤ ~1 ms），否则沿用 10 ms
+                val waitUs = delayQueue.nextDueInUs(nowUs())?.coerceIn(500L, 10_000L) ?: 10_000L
                 val index =
                     try {
-                        codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                        codec.dequeueOutputBuffer(bufferInfo, waitUs)
                     } catch (error: Exception) {
                         // 编码器进错误态（如非法尺寸首帧）：必须留痕——静默 break 曾让
                         // 「零帧推流 4 秒后断开」无从排查（接收端只见 peer EOF）。
@@ -239,6 +262,7 @@ class VideoSender(
                     }
                 when {
                     index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        flushDueFrames(output)
                         maybeSendKeepAlive(output)
                         continue
                     }
@@ -247,17 +271,20 @@ class VideoSender(
                         val buffer = codec.getOutputBuffer(index) ?: continue
                         val flags = bufferInfo.flags
                         if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                            // config 绝不排到它之后的帧后面、也不让旧帧跑到它后面：
+                            // 先按序送完排队的旧帧，再立即发 config
+                            delayQueue.drainAll().forEach { sendScheduled(it, output) }
                             sendVideoConfig(buffer, bufferInfo.size, output)
                         } else if (bufferInfo.size > 0) {
-                            sendVideoFrame(
+                            enqueueVideoFrame(
                                 buffer,
                                 bufferInfo.size,
                                 bufferInfo.presentationTimeUs,
                                 flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
-                                output,
                             )
                         }
                         codec.releaseOutputBuffer(index, false)
+                        flushDueFrames(output)
                         maybeSendKeepAlive(output)
                     }
                 }
@@ -267,6 +294,9 @@ class VideoSender(
             // 后台线程未捕获异常会杀死整个进程（曾导致锁屏后 app 消失）
             log("VIDEO: 推流中止 - ${error.message}（等待接收端恢复后重连）")
         } finally {
+            // 收摊：排队帧直接丢弃（连接已断/正在拆，发不出去），延迟归零
+            val dropped = delayQueue.clear()
+            if (dropped > 0) log("VIDEO: 推流结束，丢弃唇同步队列 $dropped 帧")
             stop()
             // 会话真实结束信号（静默降噪解除 / 状态收尾）
             runCatching { onEnded?.invoke() }
@@ -357,12 +387,24 @@ class VideoSender(
         )
     }
 
-    private fun sendVideoFrame(
+    /** 唇同步目标（节流在 controller 内）+ 斜坡结束日志。 */
+    private fun updateLipSyncTarget() {
+        val sync = lipSync ?: return
+        delayQueue.setTarget(sync.targetDelayUs(System.nanoTime() / 1_000_000L), nowUs())
+        if (delayQueue.consumeRampCompleted()) {
+            log(
+                "VIDEO: 唇同步斜坡结束 延迟=${delayQueue.currentDelayUs / 1000}ms " +
+                    "队列=${delayQueue.queuedFrames}帧",
+            )
+        }
+    }
+
+    /** 复制编码输出（随后立即归还 codec 缓冲）并交给延迟队列。 */
+    private fun enqueueVideoFrame(
         buffer: java.nio.ByteBuffer,
         size: Int,
         ptsUs: Long,
         keyFrame: Boolean,
-        output: java.io.OutputStream,
     ) {
         if (!configSent) {
             log("VIDEO: 丢弃一帧（config 尚未发送）")
@@ -370,6 +412,37 @@ class VideoSender(
         }
         val annexB = ByteArray(size)
         buffer.get(annexB)
+        delayQueue.offer(PendingFrame(annexB, keyFrame), size, ptsUs, nowUs())
+    }
+
+    private fun flushDueFrames(output: java.io.OutputStream) {
+        if (delayQueue.queuedFrames == 0) return
+        delayQueue.pollDue(nowUs()).forEach { sendScheduled(it, output) }
+    }
+
+    private fun sendScheduled(
+        scheduled: VideoDelayScheduler.Scheduled<PendingFrame>,
+        output: java.io.OutputStream,
+    ) {
+        if (scheduled.forced && (delayQueue.forcedReleases <= 3 || delayQueue.forcedReleases % 100 == 0L)) {
+            log("VIDEO: 唇同步队列超上限——提前放行（累计 ${delayQueue.forcedReleases} 帧）")
+        }
+        sendVideoFrame(scheduled.item.annexB, scheduled.ptsUs, scheduled.item.keyFrame, output)
+    }
+
+    private fun lipSyncStatus(): String {
+        if (lipSync == null && ptsOffsetMs == 0) return ""
+        return " 唇同步=${delayQueue.currentDelayUs / 1000}ms→${delayQueue.targetDelayUs / 1000}ms " +
+            "队列=${delayQueue.queuedFrames}帧/${delayQueue.queuedBytes / 1024}KB" +
+            if (ptsOffsetMs != 0) " pts偏移=${ptsOffsetMs}ms" else ""
+    }
+
+    private fun sendVideoFrame(
+        annexB: ByteArray,
+        ptsUs: Long,
+        keyFrame: Boolean,
+        output: java.io.OutputStream,
+    ) {
         // 帧体打包（4B BE 长度前缀 NAL 序列 + 帧内 SPS 同步补丁——车机会用
         // 帧内 SPS 更新解码器参数）在 Rust fw::media_format::pack_nals；
         // null = 空流
@@ -394,7 +467,7 @@ class VideoSender(
         // 轮转会冲掉关键证据，2026-10-26 两次实测）。前 3 帧 + 每 300 帧（30fps 下
         // 每 10s）打一条
         if (framesSent <= 3 || framesSent % 300 == 0L) {
-            log("VIDEO: 帧 #$framesSent ${plain.size}B${if (keyFrame) " (key)" else ""} 已发送")
+            log("VIDEO: 帧 #$framesSent ${plain.size}B${if (keyFrame) " (key)" else ""} 已发送${lipSyncStatus()}")
         }
     }
 

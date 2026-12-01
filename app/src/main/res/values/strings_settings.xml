@@ -120,4 +120,6 @@
     <string name="settings_quick_default_map">默认地图：%1$s</string>
     <string name="settings_quick_kept_map">默认地图保持：%1$s</string>
     <string name="settings_theme_toast">设计：%1$s</string>
+    <string name="settings_video_lipsync_saved">视频唇同步延迟：%1$d ms</string>
+    <string name="settings_video_lipsync_value">%1$d ms</string>
 </resources>

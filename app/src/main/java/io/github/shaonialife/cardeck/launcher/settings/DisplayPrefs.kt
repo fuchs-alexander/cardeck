@@ -357,6 +357,38 @@ object DisplayPrefs {
             .apply()
     }
 
+    private const val KEY_VIDEO_LIPSYNC_DELAY = "video_lipsync_delay_ms"
+
+    /**
+     * 视频唇同步延迟（0–600 ms，步进 10，默认 300——估算依据见 VideoLipSyncPolicy）：
+     * 只在视频应用活跃时延后画面，音乐/导航/桌面恒 0。会话中实时生效（≤1 s 后按斜坡过渡）。
+     * debug 包可用 `debug.cardeck.video_delay_ms` 覆盖。
+     */
+    fun videoLipSyncDelayMs(context: Context): Int =
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_VIDEO_LIPSYNC_DELAY, io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.DEFAULT_MS)
+            .coerceIn(
+                io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_MIN_MS,
+                io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_MAX_MS,
+            )
+
+    fun setVideoLipSyncDelayMs(
+        context: Context,
+        ms: Int,
+    ) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(
+                KEY_VIDEO_LIPSYNC_DELAY,
+                ms.coerceIn(
+                    io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_MIN_MS,
+                    io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_MAX_MS,
+                ),
+            ).apply()
+    }
+
     /** 流分辨率缩放百分比（30–160，步进 5；默认 100）。 */
     fun scalePercent(context: Context): Int =
         context

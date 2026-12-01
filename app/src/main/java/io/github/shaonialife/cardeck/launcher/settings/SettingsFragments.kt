@@ -1262,6 +1262,35 @@ class DisplayPanelFragment : SettingsPanelFragment() {
         fps30.setOnClickListener { applyFps(30) }
         fps60.setOnClickListener { applyFps(60) }
 
+        // 视频唇同步延迟（0–600 ms，步进 10）：会话中实时生效（VideoLipSyncController 每秒重读，斜坡过渡）
+        val lipSyncSeek = view.findViewById<SeekBar>(R.id.videoLipSyncSeek)
+        val lipSyncValue = view.findViewById<TextView>(R.id.videoLipSyncValue)
+        val lipSyncStep = io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_STEP_MS
+        lipSyncSeek.max = io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.SETTING_MAX_MS / lipSyncStep
+        val savedLipSync = DisplayPrefs.videoLipSyncDelayMs(ctx)
+        lipSyncSeek.progress = savedLipSync / lipSyncStep
+        lipSyncValue.text = getString(R.string.settings_video_lipsync_value, savedLipSync)
+        lipSyncSeek.setOnSeekBarChangeListener(
+            object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    seekBar: SeekBar?,
+                    progress: Int,
+                    fromUser: Boolean,
+                ) {
+                    if (!fromUser) return
+                    lipSyncValue.text = getString(R.string.settings_video_lipsync_value, progress * lipSyncStep)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val ms = lipSyncSeek.progress * lipSyncStep
+                    DisplayPrefs.setVideoLipSyncDelayMs(ctx, ms)
+                    hostToast(getString(R.string.settings_video_lipsync_saved, ms))
+                }
+            },
+        )
+
         // 虚拟屏密度基准（2026-11-11）：应用/地图/固定屏各自 4 档（mdpi~xxhdpi），
         // 下次连接生效（attach 读偏好）。程序化构建：3 行 × 4 分段，省 12 个 XML id。
         val baselineSection = view.findViewById<LinearLayout>(R.id.baselineSection)

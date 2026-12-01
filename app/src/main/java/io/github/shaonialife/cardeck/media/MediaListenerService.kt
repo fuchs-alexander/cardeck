@@ -53,6 +53,7 @@ class MediaListenerService : NotificationListenerService() {
         // 甚至「正在播放 + 无法读取播放信息」的自相矛盾显示（2026-10-19 实测：
         // 重装后监听器未被系统绑定，卡片长时间停在旧状态）。
         MediaSessionsState.publish(null)
+        MediaSessionsState.playingLocalPackages = emptyList()
         watched.clear()
     }
 
@@ -60,6 +61,7 @@ class MediaListenerService : NotificationListenerService() {
         mainHandler.removeCallbacks(periodicRefresh)
         runCatching { manager.removeOnActiveSessionsChangedListener(sessionListener) }
         MediaSessionsState.publish(null)
+        MediaSessionsState.playingLocalPackages = emptyList()
         super.onDestroy()
     }
 
@@ -143,6 +145,15 @@ class MediaListenerService : NotificationListenerService() {
             } catch (_: SecurityException) {
                 emptyList()
             }
+        // 唇同步：所有本机（非 Remote）PLAYING 会话的包名——nowPlaying 只挑一个，
+        // 音乐与视频同时在播时视频会被漏掉
+        MediaSessionsState.playingLocalPackages =
+            controllers
+                .filter {
+                    it.playbackState?.state == PlaybackState.STATE_PLAYING &&
+                        it.playbackInfo?.playbackType !=
+                        android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
+                }.map { it.packageName }
         val picked =
             controllers.firstOrNull {
                 it.playbackState?.state == PlaybackState.STATE_PLAYING
@@ -284,6 +295,10 @@ object MediaSessionsState {
      */
     @Volatile
     var accessGranted: Boolean = false
+
+    /** 本机（非 Remote）处于 PLAYING 的全部媒体会话包名（唇同步判定用）。 */
+    @Volatile
+    var playingLocalPackages: List<String> = emptyList()
 
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 

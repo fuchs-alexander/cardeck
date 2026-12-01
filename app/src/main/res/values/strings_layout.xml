@@ -148,4 +148,6 @@
     <string name="layout_dock_theme_desc" formatted="false">BMW ID6：中性黑灰配色、红色选中框；未手动设置栏宽度时 dock 默认 70%。</string>
     <string name="layout_dock_quick_access">添加快捷入口</string>
     <string name="layout_dock_quick_access_desc">把已安装的 Google Maps、Spotify、YouTube 加到桌面（只添加，不移除）；未设置其他默认地图时 Google Maps 设为默认地图。</string>
+    <string name="layout_display_video_lipsync">视频唇同步延迟</string>
+    <string name="layout_display_video_lipsync_desc">仅在视频应用（YouTube 等）活跃且声音经车机播放时延后画面，使口型与声音对齐；音乐、导航与桌面不受影响（触摸无额外延迟）。连接中调整实时生效，平滑过渡。</string>
 </resources>

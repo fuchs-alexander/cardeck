@@ -3428,6 +3428,24 @@ object SessionController {
                                         keepAliveWithStats = setup.keepAliveSendStatsAsBody,
                                         avcProfile = debugVideo?.profile,
                                         avcLevel = debugVideo?.level,
+                                        // 视频唇同步（只在视频应用活跃且有车机音频时延后画面）
+                                        lipSync =
+                                            io.github.shaonialife.cardeck.video.VideoLipSyncController(
+                                                settingMs = {
+                                                    appContext?.let { DisplayPrefs.videoLipSyncDelayMs(it) }
+                                                        ?: io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.DEFAULT_MS
+                                                },
+                                                foregroundPkg = { VirtualLauncher.foregroundAppPackage },
+                                                playingLocalPkgs = {
+                                                    io.github.shaonialife.cardeck.media.MediaSessionsState.playingLocalPackages
+                                                },
+                                                audioToCar = { audioSender?.isRunning == true },
+                                                log = { line -> appendLog(line) },
+                                            ),
+                                        ptsOffsetMs =
+                                            io.github.shaonialife.cardeck.video.VideoLipSyncDebugProps
+                                                .read()
+                                                .ptsOffsetMs,
                                         onEnded = {
                                             // 会话真实结束：解除静默降噪（客户端恢复探测/重连）
                                             appendLog(">>> CarPlay 会话结束（推流终止）——恢复蓝牙探测")

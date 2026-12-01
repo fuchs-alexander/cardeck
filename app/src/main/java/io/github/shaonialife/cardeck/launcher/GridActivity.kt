@@ -518,6 +518,8 @@ class GridActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 唇同步：桌面回前台 = 车机侧前台不再是视频应用
+        VirtualLauncher.markGridForeground()
         // 也覆盖从设置页返回：勾选变化即时反映
         reload()
         refreshWallpaperIfChanged()

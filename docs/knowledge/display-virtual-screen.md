@@ -684,3 +684,21 @@
   `ui/PowerKeyPolicy` + `SessionController.onPhoneSleptDuringSession`：会话推流中且虚拟屏在组 0 时，
   SCREEN_OFF 后立即 `input keyevent KEYCODE_WAKEUP` 唤醒整组；之前面板由我们断电 → 视为「要用手机」点亮面板，
   否则视为「锁屏」重新断电。车机画面不中断（同 iPhone）。
+- **视频唇同步延迟**（2026-12-01，BMW G11 + Policy-LOOPBACK/SUBMIX 音频）：音频链路（采集 → AAC → RTP
+  前导 `audio_phase_lead_ms`=250 → 车机音频缓冲 ~130 ms）Android 看不见（Submix HAL 把读管道算作已播放），
+  YouTube 画面因此早于声音。修法 `video/VideoDelayScheduler`（纯逻辑）+ `VideoLipSyncPolicy` +
+  `VideoLipSyncController`：**仅当**视频应用在车机前台（`VirtualLauncher.foregroundAppPackage`，launchApp 置、
+  goGrid/GridActivity.onResume/detach 清）**或**已知视频应用有本机 PLAYING 媒体会话
+  （`MediaSessionsState.playingLocalPackages`），且 `audioSender` 在跑时，已编码帧延后 X ms、**PTS 同加 X**
+  （车机按 PTS 排期 → t+X+L；按到达显示 → t+X，两种模型都对）。其余场景 X=0、纯直通，触摸无额外延迟。
+  过渡：延迟按墙钟斜坡（升 0.1 ≈ 300 ms/3 s、降 0.25 ≈ 1.2 s），不冻结、不丢帧（P 帧需参考帧）；
+  VideoConfig 到来时先按序送完排队帧再发 config；上限 120 帧/16 MB，超限最老帧提前放行（不丢）；收摊清队列。
+  默认 300 ms 是**估算**（音频落后 ≈250+130+20–50 ms，画面落后 ≈50–100 ms），不是实测。
+  设置 → 显示「视频唇同步延迟」0–600 ms，会话中 ≤1 s 生效。debug 包属性：
+  `debug.cardeck.video_delay_ms`（0–1000，覆盖设置，实时；空/-1 = 用设置）、
+  `debug.cardeck.video_pts_offset_ms`（-500–2000，只改 PTS 不缓冲，**下次推流起效**）。
+  **车上标定**（只在停车时）：①先 `setprop debug.cardeck.video_delay_ms 0` + `video_pts_offset_ms 300`
+  重连，放有清晰拍手/说话人的 YouTube 片段：画面明显变晚 → 车机按 PTS 排期（则可只靠 PTS 偏移、无需缓冲）；
+  无变化 → 车机到达即显示。②`video_pts_offset_ms` 复位 0，按 `setprop debug.cardeck.video_delay_ms N`
+  以 50 ms 步长找口型对齐点，再细调 10–20 ms，结果写回设置项。日志：`VIDEO: 唇同步延迟启用/停用`、
+  `VIDEO: 唇同步斜坡结束`、每 300 帧 `VIDEO: 帧 #… 唇同步=当前→目标 队列=…`。

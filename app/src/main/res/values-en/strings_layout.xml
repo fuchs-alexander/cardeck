@@ -139,4 +139,6 @@
     <string name="layout_dock_theme_desc" formatted="false">BMW ID6: neutral black/grey colours with a red selection frame; the dock defaults to 70% width unless you saved your own width.</string>
     <string name="layout_dock_quick_access">Apply quick access</string>
     <string name="layout_dock_quick_access_desc">Adds the installed apps Google Maps, Spotify and YouTube to the home screen (adds only, never removes). Google Maps becomes the default map unless another one is set.</string>
+    <string name="layout_display_video_lipsync">Video delay for lip sync</string>
+    <string name="layout_display_video_lipsync_desc">Delays the picture only while a video app (YouTube etc.) is active and sound plays through the car, so lips match the audio. Music, navigation and the home screen are unaffected (no extra touch latency). Applies live while connected, with a smooth transition.</string>
 </resources>

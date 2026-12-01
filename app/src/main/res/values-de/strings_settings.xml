@@ -122,4 +122,6 @@
     <string name="settings_quick_default_map">Standardkarte: %1$s</string>
     <string name="settings_quick_kept_map">Standardkarte bleibt: %1$s</string>
     <string name="settings_theme_toast">Design: %1$s</string>
+    <string name="settings_video_lipsync_saved">Video-Verzögerung: %1$d ms</string>
+    <string name="settings_video_lipsync_value">%1$d ms</string>
 </resources>

@@ -126,4 +126,6 @@
     <string name="settings_quick_default_map">Карта по умолчанию: %1$s</string>
     <string name="settings_quick_kept_map">Карта по умолчанию сохранена: %1$s</string>
     <string name="settings_theme_toast">Оформление: %1$s</string>
+    <string name="settings_video_lipsync_saved">Задержка видео: %1$d мс</string>
+    <string name="settings_video_lipsync_value">%1$d мс</string>
 </resources>
