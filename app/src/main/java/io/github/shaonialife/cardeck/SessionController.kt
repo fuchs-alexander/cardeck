@@ -1245,7 +1245,7 @@ object SessionController {
                         alreadyPlaying =
                             io.github.shaonialife.cardeck.audio.ExitAudioGuard
                                 .isMusicActive(ctx) ||
-                                MediaSessionsState.nowPlaying?.playing == true,
+                                MediaSessionsState.nowPlaying?.playingLocally == true,
                     ),
                 )
             if (decision != io.github.shaonialife.cardeck.audio.AutoplayPolicy.Decision.PLAY) {
@@ -1318,7 +1318,7 @@ object SessionController {
                     // isMusicActive ist bei REMOTE_SUBMIX nicht belegt → zusätzlich Media-Session-Zustand（Re-Review P1）
                     io.github.shaonialife.cardeck.audio.ExitAudioGuard
                         .isMusicActive(ctx) ||
-                        MediaSessionsState.nowPlaying?.playing == true
+                        MediaSessionsState.nowPlaying?.playingLocally == true
                 },
                 pauseMedia = {
                     io.github.shaonialife.cardeck.audio.ExitAudioGuard
@@ -1339,7 +1339,7 @@ object SessionController {
             io.github.shaonialife.cardeck.audio.AutoplayPolicy.LastEnd(
                 playing = paused,
                 endedAtMs = System.currentTimeMillis(),
-                packageName = MediaSessionsState.nowPlaying?.pkg,
+                packageName = MediaSessionsState.nowPlaying?.takeIf { it.local }?.pkg,
             ),
         )
         if (paused) {
@@ -2406,7 +2406,7 @@ object SessionController {
     private fun maybeReclaimAudioRoute() {
         // 杂项设置开关（默认开）：不想被自动断开耳机的用户可关
         if (appContext?.let { DisplayPrefs.audioRouteReclaim(it) } != true) return
-        if (MediaSessionsState.nowPlaying?.playing != true) return
+        if (MediaSessionsState.nowPlaying?.playingLocally != true) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - audioRouteReclaimLastAtMs < 30_000L) return
         if (audioRouteReclaimAttempts >= 5) return

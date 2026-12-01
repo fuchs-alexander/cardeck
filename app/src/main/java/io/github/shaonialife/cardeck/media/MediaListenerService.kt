@@ -165,6 +165,9 @@ class MediaListenerService : NotificationListenerService() {
                     playbackSpeed = if (playing) (state?.playbackSpeed ?: 1f) else 0f,
                     durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L,
                     anchoredAtMs = android.os.SystemClock.elapsedRealtime(),
+                    local =
+                        controller.playbackInfo?.playbackType !=
+                            android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE,
                 )
             }
         MediaSessionsState.publish(now)
@@ -249,7 +252,12 @@ object MediaSessionsState {
         val durationMs: Long = 0L,
         /** 位置采样的 SystemClock.elapsedRealtime 锚点。 */
         val anchoredAtMs: Long = 0L,
+        /** Lokale Wiedergabe（false = Remote, z. B. Spotify Connect auf anderem Gerät）。 */
+        val local: Boolean = true,
     ) {
+        /** Spielt auf DIESEM Handy（nur dann darf CarDeck pausieren/fortsetzen）。 */
+        val playingLocally: Boolean get() = playing && local
+
         /** 渲染时刻的推算播放位置（播放中按速度外推，钳制在时长内）。 */
         fun displayPositionAt(elapsedRealtimeMs: Long): Long {
             if (durationMs <= 0) return 0
