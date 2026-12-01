@@ -214,6 +214,10 @@ object ScreenDimmer {
     @Volatile
     var headlessLock: Boolean = false
 
+    /** System schläft während einer Sitzung (Ein/Aus-Taste); Parameter = Panel war von uns aus. */
+    @Volatile
+    var onSleepDuringSession: ((panelWasOffByUs: Boolean) -> Unit)? = null
+
     /** 物理触摸（任意 app/界面）或暗幕点击时调用：重置自动暗幕计时。 */
     fun onUserInteraction() {
         val h = handler ?: return
@@ -381,6 +385,9 @@ object ScreenDimmer {
                 ) {
                     when (intent.action) {
                         Intent.ACTION_SCREEN_OFF -> {
+                            // Zustand VOR dem Aufräumen merken: entscheidet, ob die Taste Panel an/aus meint
+                            val wasPanelOff = panelOffByUs
+                            val inSession = sessionActive
                             // 电源键 = 无头锁的安全出口：之后按普通手机行为亮屏/触摸
                             if (headlessLock) {
                                 headlessLock = false
@@ -395,6 +402,7 @@ object ScreenDimmer {
                                 hideDim()
                                 Log.i(TAG, "真休眠——暗幕已撤（锁屏接管遮蔽职责）")
                             }
+                            if (inSession) onSleepDuringSession?.invoke(wasPanelOff)
                         }
 
                         Intent.ACTION_USER_PRESENT -> {
