@@ -14,28 +14,82 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Owns the shell capture subprocess and its PCM stream. */
 internal class SubmixAudioProcess private constructor(
     private val process: Process,
+    private val beforeRouteRelease: () -> Unit,
+    private val identityReader: (Int) -> HelperProcessIdentity?,
 ) : Closeable {
     var pcm: InputStream = process.inputStream
         private set
 
     private val closed = AtomicBoolean(false)
+    private val releaseLock = Any()
+    private val closeLock = Any()
+    private val stderrDone = CountDownLatch(1)
+    private val cleanupConfirmed = AtomicBoolean(false)
+    private var helperIdentity: HelperProcessIdentity? = null
+    private var cancelled = false
 
-    override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        // EOF is the helper's cancellation signal, including while AudioRecord is initializing.
-        runCatching { process.outputStream.close() }
-        runCatching {
-            if (!process.waitFor(2, TimeUnit.SECONDS)) {
-                process.destroy()
-                if (!process.waitFor(1, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
-                    process.waitFor(1, TimeUnit.SECONDS)
-                }
+    private fun identify(line: String) {
+        val match = Regex("CARDECK_SUBMIX_ID pid=([0-9]+) start=([0-9]+) uid=2000").matchEntire(line)
+        check(match != null) { "Invalid helper identity" }
+        val reported = HelperProcessIdentity(match.groupValues[1].toInt(), match.groupValues[2].toLong(), 2000)
+        synchronized(releaseLock) {
+            check(helperIdentity == null) { "Helper identity already published" }
+            check(identityReader(reported.pid) == reported) { "Helper identity not confirmed by kernel /proc" }
+            helperIdentity = reported
+            if (!cancelled) {
+                process.outputStream.write("START\n".toByteArray())
+                process.outputStream.flush()
             }
-        }.onFailure { process.destroyForcibly() }
-        runCatching { pcm.close() }
-        runCatching { process.errorStream.close() }
+        }
     }
+
+    private fun acknowledgeRelease() {
+        synchronized(releaseLock) {
+            if (closed.get() || cancelled) return
+            beforeRouteRelease()
+            process.outputStream.write("RELEASE\n".toByteArray())
+            process.outputStream.flush()
+        }
+    }
+
+    override fun close() =
+        synchronized(closeLock) {
+            if (closed.get()) return
+            synchronized(releaseLock) {
+                // Includes startup failure and controlled pipe EOF, not only AudioSender.stop().
+                beforeRouteRelease()
+                cancelled = true
+                // EOF is the helper's cancellation signal, including during initialization.
+                runCatching { process.outputStream.close() }
+            }
+            runCatching {
+                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                    process.destroy()
+                    if (!process.waitFor(1, TimeUnit.SECONDS)) {
+                        process.destroyForcibly()
+                        process.waitFor(1, TimeUnit.SECONDS)
+                    }
+                }
+            }.onFailure { process.destroyForcibly() }
+            check(!process.isAlive) { "su client resource still alive; retaining ownership (not helper lifetime proof)" }
+            val identity =
+                checkNotNull(synchronized(releaseLock) { helperIdentity }) {
+                    "Actual helper identity unknown (su exit is not proof); replacement remains blocked"
+                }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (identityReader(identity.pid) == identity) {
+                check(System.nanoTime() < deadline) { "Actual helper still alive despite su exit; replacement remains blocked" }
+                Thread.sleep(20)
+            }
+            // A killed helper can leave a registration transaction/death cleanup in flight.
+            // Require its explicit completion proof as well, never infer cleanup from a timeout.
+            check(stderrDone.await(1, TimeUnit.SECONDS) && cleanupConfirmed.get()) {
+                "Actual helper died without completed cleanup proof; replacement remains blocked"
+            }
+            runCatching { pcm.close() }
+            runCatching { process.errorStream.close() }
+            closed.set(true)
+        }
 
     companion object {
         private const val ENTRY = "io.github.shaonialife.cardeck.shizuku.SubmixCaptureMain"
@@ -58,10 +112,15 @@ internal class SubmixAudioProcess private constructor(
             apkPath: String,
             sampleRate: Int,
             log: (String) -> Unit,
+            beforeRouteRelease: () -> Unit = {},
+            onAcquired: (SubmixAudioProcess) -> Unit = {},
+            onReady: (String) -> Unit = {},
+            identityReader: (Int) -> HelperProcessIdentity? = ::readHelperProcessIdentity,
             processFactory: (List<String>) -> Process = { ProcessBuilder(it).start() },
         ): SubmixAudioProcess {
             val process = processFactory(command(apkPath, sampleRate))
-            val capture = SubmixAudioProcess(process)
+            val capture = SubmixAudioProcess(process, beforeRouteRelease, identityReader)
+            onAcquired(capture)
             val ready = AtomicBoolean(false)
             val readyOrExit = CountDownLatch(1)
             Thread({
@@ -69,7 +128,32 @@ internal class SubmixAudioProcess private constructor(
                     process.errorStream.bufferedReader().useLines { lines ->
                         lines.forEach { line ->
                             log("SUBMIX helper: ${line.take(512)}")
-                            if (line == "CARDECK_SUBMIX_READY uid=2000 rate=$sampleRate pcm=s16le channels=2") {
+                            if (line.startsWith("CARDECK_SUBMIX_ID ")) capture.identify(line)
+                            val identity = capture.helperIdentity
+                            if (identity != null &&
+                                line == "CARDECK_SUBMIX_CLEAN_EXIT pid=${identity.pid} start=${identity.startTicks}"
+                            ) {
+                                capture.cleanupConfirmed.set(true)
+                            }
+                            if (line == "CARDECK_SUBMIX_RELEASE_REQUEST") capture.acknowledgeRelease()
+                            val prefix = "CARDECK_SUBMIX_READY uid=2000 rate=$sampleRate pcm=s16le channels=2"
+                            if (line == prefix ||
+                                line == "$prefix backend=policy-loopback" ||
+                                line == "$prefix backend=legacy-submix"
+                            ) {
+                                synchronized(capture.releaseLock) {
+                                    check(
+                                        capture.helperIdentity != null && !capture.cancelled,
+                                    ) { "Readiness without verified helper lifetime" }
+                                }
+                                onReady(if (line.endsWith("backend=policy-loopback")) "policy-loopback" else "legacy-submix")
+                                log(
+                                    if (line.endsWith("backend=policy-loopback")) {
+                                        "AUDIO BACKEND: policy-loopback; native unity gain; MEDIA/GAME diverted, no local render"
+                                    } else {
+                                        "AUDIO DEGRADED: legacy-submix; PHONE VOLUME/MUTE AFFECT CAPTURE; no full-volume guarantee"
+                                    },
+                                )
                                 ready.set(true)
                                 readyOrExit.countDown()
                             }
@@ -78,6 +162,7 @@ internal class SubmixAudioProcess private constructor(
                 } catch (error: Exception) {
                     log("SUBMIX helper stderr: ${error.message}")
                 } finally {
+                    capture.stderrDone.countDown()
                     readyOrExit.countDown()
                 }
             }, "submix-helper-stderr").apply {

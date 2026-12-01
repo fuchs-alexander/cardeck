@@ -4,6 +4,7 @@ package io.github.shaonialife.cardeck.shizuku;
 
 import android.os.ParcelFileDescriptor;
 import android.view.Surface;
+import io.github.shaonialife.cardeck.shizuku.IAudioRouteRelease;
 
 interface ICarInput {
     boolean tap(int displayId, int x, int y);
@@ -52,7 +53,7 @@ interface ICarInput {
     // 系统把媒体策略整体路由走——手机本地自然静音（音量条不动），采样率随 SETUP
     // 协商值（48k/44.1k）。返回管道读端（PCM16LE 立体声连续流），应用侧读满帧即用。
     // 已有实例在跑则停旧建新（单活动实例）。
-    ParcelFileDescriptor startSubmixAudio(int sampleRate);
+    ParcelFileDescriptor startSubmixAudio(int sampleRate, IAudioRouteRelease beforeRelease);
 
     // 音频采集收口（幂等）：AudioRecord stop/release + 管道关闭，媒体路由随之恢复。
     void stopSubmixAudio();

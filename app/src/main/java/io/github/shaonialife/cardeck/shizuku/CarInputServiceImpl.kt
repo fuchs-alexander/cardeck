@@ -975,15 +975,20 @@ class CarInputServiceImpl(
         fun close()
     }
 
-    override fun startSubmixAudio(sampleRate: Int): ParcelFileDescriptor? =
+    override fun startSubmixAudio(
+        sampleRate: Int,
+        beforeRelease: IAudioRouteRelease,
+    ): ParcelFileDescriptor? =
         try {
             synchronized(submixLock) {
                 submixCapture?.close()
                 (
                     if (submixUsesShellProcess(android.os.Process.myUid())) {
-                        ShellSubmixCapture(sampleRate)
+                        ShellSubmixCapture(sampleRate, beforeRelease)
                     } else {
-                        SubmixCapture(sampleRate)
+                        SubmixCapture(sampleRate).also {
+                            fileLog("AUDIO DEGRADED: direct legacy-submix; PHONE VOLUME/MUTE AFFECT CAPTURE; no full-volume guarantee")
+                        }
                     }
                 ).also { capture ->
                     submixCapture = capture
@@ -992,7 +997,12 @@ class CarInputServiceImpl(
             }
         } catch (t: Throwable) {
             synchronized(submixLock) {
-                runCatching { submixCapture?.close() }
+                try {
+                    submixCapture?.close()
+                } catch (cleanup: Throwable) {
+                    fileLog("AUDIO FATAL: route cleanup incomplete; refusing all fallback/overlap: ${describeCause(cleanup)}")
+                    throw IllegalStateException("Audio route ownership unknown; no fallback allowed", cleanup)
+                }
                 submixCapture = null
             }
             fileLog("SUBMIX: 启动失败（应用侧将回退播放捕获）：${describeCause(t)}")
@@ -1009,9 +1019,11 @@ class CarInputServiceImpl(
     /** Root Shizuku uses a genuine shell process without the inbound app Binder identity. */
     private inner class ShellSubmixCapture(
         private val sampleRate: Int,
+        beforeRelease: IAudioRouteRelease,
     ) : SubmixSource {
-        private val helper =
-            SubmixAudioProcess.start(context.applicationInfo.sourceDir, sampleRate, ::fileLog)
+        private val beforeRouteRelease = { beforeRelease.beforeRelease() }
+        private val onCaptureReady: (String) -> Unit = { beforeRelease.captureReady(it) }
+        private var helper: SubmixAudioProcess? = null
         private val closed =
             java.util.concurrent.atomic
                 .AtomicBoolean(false)
@@ -1022,47 +1034,42 @@ class CarInputServiceImpl(
         @Synchronized
         override fun openPipe(): ParcelFileDescriptor {
             check(!closed.get()) { "Shell submix closed" }
+            val activeHelper =
+                SubmixAudioProcess.start(
+                    context.applicationInfo.sourceDir,
+                    sampleRate,
+                    ::fileLog,
+                    beforeRouteRelease = beforeRouteRelease,
+                    onAcquired = { helper = it },
+                    onReady = onCaptureReady,
+                )
             val pipe = ParcelFileDescriptor.createPipe()
             pipeWrite = pipe[1]
             try {
-                Thread({
-                    try {
-                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-                        ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
-                            helper.pcm.copyTo(output, sampleRate / 50 * 4)
-                        }
-                    } catch (error: Exception) {
-                        if (!closed.get()) fileLog("SUBMIX: helper pipe ended: ${describeCause(error)}")
-                    } finally {
-                        close()
+                submixPipeWorker("submix-helper-pipe", closed::get, ::fileLog, ::close) {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                        activeHelper.pcm.copyTo(output, sampleRate / 50 * 4)
                     }
-                }, "submix-helper-pipe").apply {
-                    isDaemon = true
+                }.apply {
                     start()
                 }
                 // Detect a dead app reader even while the audio source is paused and copyTo()
                 // is waiting for PCM. Polling a pipe's write end reports POLLERR on reader EOF.
-                Thread({
-                    try {
-                        val fd =
-                            android.system.StructPollfd().apply {
-                                this.fd = pipe[1].fileDescriptor
-                                events = 0
-                            }
-                        val errors =
-                            android.system.OsConstants.POLLERR or
-                                android.system.OsConstants.POLLHUP or android.system.OsConstants.POLLNVAL
-                        while (!closed.get()) {
-                            android.system.Os.poll(arrayOf(fd), 1000)
-                            if (fd.revents.toInt() and errors != 0) break
+                submixPipeWorker("submix-helper-reader", closed::get, ::fileLog, ::close) {
+                    val fd =
+                        android.system.StructPollfd().apply {
+                            this.fd = pipe[1].fileDescriptor
+                            events = 0
                         }
-                    } catch (error: Exception) {
-                        if (!closed.get()) fileLog("SUBMIX: helper pipe monitor: ${describeCause(error)}")
-                    } finally {
-                        close()
+                    val errors =
+                        android.system.OsConstants.POLLERR or
+                            android.system.OsConstants.POLLHUP or android.system.OsConstants.POLLNVAL
+                    while (!closed.get()) {
+                        android.system.Os.poll(arrayOf(fd), 1000)
+                        if (fd.revents.toInt() and errors != 0) break
                     }
-                }, "submix-helper-reader").apply {
-                    isDaemon = true
+                }.apply {
                     start()
                 }
                 return pipe[0]
@@ -1073,10 +1080,28 @@ class CarInputServiceImpl(
             }
         }
 
+        @Synchronized
         override fun close() {
-            if (!closed.compareAndSet(false, true)) return
+            if (closed.get()) return
+            // A failed helper close retains this source so startSubmixAudio cannot overlap it.
+            helper?.close()
+            val identity = android.os.Binder.clearCallingIdentity()
+            try {
+                val manager =
+                    android.media.AudioManager::class.java
+                        .getConstructor(Context::class.java)
+                        .newInstance(AudioAttributionContext(shellContext))
+                awaitAudioRouteQuiescence(
+                    noMixes = {
+                        val mixes = android.media.AudioManager::class.java.getMethod("getRegisteredPolicyMixes").invoke(manager) as List<*>
+                        mixes.isEmpty()
+                    },
+                )
+            } finally {
+                android.os.Binder.restoreCallingIdentity(identity)
+            }
+            closed.set(true)
             runCatching { pipeWrite?.close() }
-            helper.close()
         }
     }
 

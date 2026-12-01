@@ -2515,28 +2515,62 @@ object SessionController {
             // 播放捕获（MediaProjection，默认首选）与 REMOTE_SUBMIX（shell
             // UserService 管道直采）互为兜底——首选不可用（无投屏权限 / Shizuku 侧
             // submix 启动失败）自动落到另一条。两者的 AudioFlinger policy 挂点不同
-            // （submix 在音量应用点之前凭空接管媒体路由、播放捕获走系统标准 capture
-            // 路径），0.1.10 真车验证过播放捕获有声，故默认首选它。下次连接生效。
+            // Policy-loopback has native unity gain; legacy SUBMIX remains volume-dependent,
+            // PlaybackCapture excludes effective NO_MEDIA_PROJECTION sources. Preference unchanged.
             val preferSubmix = DisplayPrefs.audioCapturePreferSubmix(context)
+            val producerPauseLock = Any()
+            var producerPaused = false
+
+            fun pauseProducerOnce() {
+                synchronized(producerPauseLock) {
+                    if (!producerPaused) {
+                        pauseMediaBeforeRouteRelease()
+                        producerPaused = true
+                    }
+                }
+            }
+            val beforeRelease =
+                object : io.github.shaonialife.cardeck.shizuku.IAudioRouteRelease.Stub() {
+                    override fun beforeRelease() = pauseProducerOnce()
+
+                    override fun captureReady(backend: String) {
+                        synchronized(producerPauseLock) { producerPaused = false }
+                        appendLog(
+                            if (backend == "policy-loopback") {
+                                "AUDIO BACKEND: policy-loopback; native unity gain, independent of phone MEDIA volume/mute; MEDIA/GAME diverted without local render"
+                            } else {
+                                "AUDIO DEGRADED: legacy-submix; PHONE VOLUME/MUTE AFFECT CAPTURE; no full-volume guarantee"
+                            },
+                        )
+                    }
+                }
 
             fun startSubmixFd(): android.os.ParcelFileDescriptor? =
                 CarInputClient.service?.let { service ->
-                    runCatching { service.startSubmixAudio(audio.sampleRate) }
-                        .onFailure { appendLog("AUDIO: REMOTE_SUBMIX 启动异常：${it.message}") }
-                        .getOrNull()
+                    runCatching { service.startSubmixAudio(audio.sampleRate, beforeRelease) }
+                        .onFailure {
+                            appendLog(
+                                "AUDIO FATAL: privileged capture IPC/start failed; no fallback with unknown route ownership: ${it.message}",
+                            )
+                            throw it
+                        }.getOrNull()
                 }
 
             val submixFd: android.os.ParcelFileDescriptor? =
                 if (preferSubmix) {
                     startSubmixFd()?.also {
-                        appendLog("AUDIO: 采集走 REMOTE_SUBMIX（设置首选）")
+                        appendLog("AUDIO: privileged capture selected; helper logs identify POLICY_LOOPBACK or DEGRADED legacy")
                     } ?: run {
-                        appendLog("AUDIO: REMOTE_SUBMIX 不可用——回退播放捕获（MediaProjection）")
+                        appendLog(
+                            "AUDIO DEGRADED: privileged capture unavailable; PlaybackCapture fallback excludes Spotify NO_MEDIA_PROJECTION; no full-volume guarantee",
+                        )
                         null
                     }
                 } else {
                     if (CarPlayService.mediaProjection != null) {
-                        appendLog("AUDIO: 采集走播放捕获（MediaProjection，默认首选）")
+                        appendLog(
+                            "AUDIO DEGRADED: PlaybackCapture selected by preference; excludes NO_MEDIA_PROJECTION sources (Spotify); no full-volume guarantee",
+                        )
                         null
                     } else {
                         appendLog("AUDIO: 无投屏权限——回退 REMOTE_SUBMIX")
@@ -2595,6 +2629,8 @@ object SessionController {
             // submix 模式收口：释放 UserService 侧 AudioRecord（幂等；即使本回调
             // 丢失，泵线程检测到读端关闭也会自愈）
             sender.onStopped = { runCatching { CarInputClient.service?.stopSubmixAudio() } }
+            // Policy can already be routing before sender.start(): also guard startup failures.
+            if (submixFd != null) sender.beforeRouteRelease = ::pauseProducerOnce
             val started =
                 if (submixFd != null) {
                     sender.start(android.os.ParcelFileDescriptor.AutoCloseInputStream(submixFd))
@@ -2618,7 +2654,7 @@ object SessionController {
                 scheduleAutoplayOnConnect(wasRetentionReconnect)
                 // Hook erst nach erfolgreichem Start: Fehlerpfade in start() rufen stop() und dürften
                 // sonst vorher laufende Musik pausieren（Re-Review P2）
-                sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }
+                sender.beforeRouteRelease = ::pauseProducerOnce
                 maybeResumeAfterRetention()
             } else {
                 // 重连但音频未起来：续播标记作废，避免之后迟到的 PLAY（审查 A2）

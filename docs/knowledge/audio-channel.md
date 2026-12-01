@@ -237,3 +237,15 @@
   18h 窗口（覆盖「傍晚停车-次晨出发」12–16h，不覆盖多日停放）；手动暂停过（结束时不在播）、通话/响铃、
   保留期重连（由保留期续播负责，防双播）、已在播时不触发；优先 MediaController.play()，否则 MEDIA_PLAY 键；
   一次性（触发后清记录）。日志 `AUDIO: 上车续播——…` / `上车续播跳过（原因）`。
+
+- **Policy-LOOPBACK (2026-12-01, noch kein Produkt-Gerätenachweis)**:
+  Root-Shizuku bevorzugt im UID-2000-Helper bei 44100 Hz einen registrierten MEDIA/GAME-Mix
+  (LOOP_BACK ohne RENDER), manuellen Source-8-Recorder mit Nicht-0-Adresse und ohne Java
+  fixedVolume/privileged-playback opt-in. Nur dieses Backend hat den nativen Unity-Gain-Vertrag;
+  Legacy-SUBMIX bleibt lautstärkeabhängig, PlaybackCapture erfasst Spotify-Opt-out nicht.
+  Ressourcen-/Pause-Handshake, fail-closed Backendwechsel, Binder-Death-/Speakerfenster-Grenzen
+  und ausstehende Geräteprüfungen: [POLICY-LOOPBACK-CAPTURE.md](../POLICY-LOOPBACK-CAPTURE.md).
+  Reviewkorrekturen: Magisks Java-`su`-Clientende beweist kein Helper-Ende. Produkthelper braucht
+  verifizierte PID/Kernel-Startzeit plus private START-Freigabe; unbekannte Ownership blockiert
+  Replacement. Auch vor internem Legacy-Fallback native Mix-Leere nachweisen:
+  LOS24 kann `removeMixes`-Fehler trotz normaler unregister-Rückkehr verwerfen.
