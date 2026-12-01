@@ -44,6 +44,16 @@ class VideoLipSyncControllerTest {
     }
 
     @Test
+    fun backgroundVideoSessionDoesNotDelayWhileMapsInForeground() {
+        val c = controller()
+        playing = listOf("app.morphe.android.youtube")
+        assertEquals(300_000L, c.targetDelayUs(0)) // 前台未知 → 媒体会话兜底
+        fg = "com.google.android.apps.maps"
+        assertEquals(0L, c.targetDelayUs(1_000))
+        assertTrue(logs.last(), logs.last().contains("停用") && logs.last().contains("NON_VIDEO_FOREGROUND"))
+    }
+
+    @Test
     fun debugOverrideWinsAndIsLiveAndLogged() {
         val c = controller()
         playing = listOf("org.smarttube.stable")

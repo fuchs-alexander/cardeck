@@ -31,10 +31,10 @@ class VideoLipSyncPolicyTest {
     }
 
     @Test
-    fun locallyPlayingVideoSessionActivatesDelay() {
+    fun locallyPlayingVideoSessionActivatesDelayWhenForegroundUnknown() {
         val d =
             VideoLipSyncPolicy.decide(
-                "com.google.android.apps.maps",
+                null,
                 listOf("com.spotify.music", "com.google.android.youtube"),
                 audioToCar = true,
                 configuredMs = 250,
@@ -42,6 +42,42 @@ class VideoLipSyncPolicyTest {
         assertEquals(250, d.targetMs)
         assertEquals(Reason.MEDIA_SESSION, d.reason)
         assertEquals("com.google.android.youtube", d.pkg)
+    }
+
+    @Test
+    fun backgroundVideoBehindKnownNonVideoForegroundKeepsZeroDelay() {
+        // YouTube spielt im Hintergrund, Maps ist im CarPlay-Vordergrund → Touch nicht verzögern
+        val d =
+            VideoLipSyncPolicy.decide(
+                "com.google.android.apps.maps",
+                listOf("com.google.android.youtube"),
+                audioToCar = true,
+                configuredMs = 300,
+            )
+        assertEquals(0, d.targetMs)
+        assertEquals(Reason.NON_VIDEO_FOREGROUND, d.reason)
+        assertEquals("com.google.android.apps.maps", d.pkg)
+    }
+
+    @Test
+    fun backgroundVideoBehindLauncherKeepsZeroDelay() {
+        val d =
+            VideoLipSyncPolicy.decide(
+                VideoLipSyncPolicy.LAUNCHER_FOREGROUND,
+                listOf(yt),
+                audioToCar = true,
+                configuredMs = 300,
+            )
+        assertEquals(0, d.targetMs)
+        assertEquals(Reason.NON_VIDEO_FOREGROUND, d.reason)
+        assertTrue(!VideoLipSyncPolicy.isVideoPackage(VideoLipSyncPolicy.LAUNCHER_FOREGROUND))
+    }
+
+    @Test
+    fun foregroundVideoWinsEvenIfAnotherAppPlays() {
+        val d = VideoLipSyncPolicy.decide(yt, listOf("com.spotify.music"), audioToCar = true, configuredMs = 300)
+        assertEquals(300, d.targetMs)
+        assertEquals(Reason.FOREGROUND, d.reason)
     }
 
     @Test
@@ -54,8 +90,12 @@ class VideoLipSyncPolicyTest {
                 configuredMs = 300,
             )
         assertEquals(0, d.targetMs)
-        assertEquals(Reason.NONE, d.reason)
-        assertNull(d.pkg)
+        assertEquals(Reason.NON_VIDEO_FOREGROUND, d.reason)
+
+        val unknownFg = VideoLipSyncPolicy.decide(null, listOf("com.spotify.music"), audioToCar = true, configuredMs = 300)
+        assertEquals(0, unknownFg.targetMs)
+        assertEquals(Reason.NONE, unknownFg.reason)
+        assertNull(unknownFg.pkg)
     }
 
     @Test

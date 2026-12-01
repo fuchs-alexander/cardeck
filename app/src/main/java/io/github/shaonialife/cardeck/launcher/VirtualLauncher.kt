@@ -401,7 +401,8 @@ object VirtualLauncher {
 
     /**
      * 车机侧前台应用包名（唇同步判定用的轻量启发式，不跑 dumpsys）：launchApp 成功时置，
-     * 回桌面/仪表盘（goGrid）、GridActivity 回前台、detach 时清空。
+     * 回桌面/仪表盘（goGrid）、GridActivity 回前台时置为 [VideoLipSyncPolicy.LAUNCHER_FOREGROUND]
+     * （已知非视频），detach 时清空（null = 前台未知）。
      * 视频应用的播放态另有媒体会话兜底（VideoLipSyncPolicy）。
      */
     @Volatile
@@ -410,7 +411,7 @@ object VirtualLauncher {
 
     /** GridActivity 回到前台 = 车机侧不再是第三方应用。 */
     fun markGridForeground() {
-        foregroundAppPackage = null
+        foregroundAppPackage = io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.LAUNCHER_FOREGROUND
     }
 
     /** 视频流画布尺寸（桌面壁纸切片的 aspectFill 映射基准）。 */
@@ -1600,7 +1601,7 @@ object VirtualLauncher {
      *  同步等 shell 最坏 8s 超时足以 ANR（2026-10-21 实测触发主线程调用告警）。 */
     fun goGrid() {
         val grid = if (gridDisplayId >= 0) gridDisplayId else appDisplayId
-        foregroundAppPackage = null
+        foregroundAppPackage = io.github.shaonialife.cardeck.video.VideoLipSyncPolicy.LAUNCHER_FOREGROUND
         val pkg = appContextRef?.packageName ?: return
         Bg.run("go-grid") {
             if (!startOn(grid, "$pkg/${GridActivity::class.java.name}")) Log.w(TAG, "回桌面失败")

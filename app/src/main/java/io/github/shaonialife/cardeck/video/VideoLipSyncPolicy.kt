@@ -7,7 +7,9 @@ import io.github.shaonialife.cardeck.BuildConfig
  *
  * 只在「视频应用活跃」时延迟画面——音乐/导航/桌面时延迟恒 0，触摸响应不受影响：
  *  - 视频应用在车机应用屏前台（[io.github.shaonialife.cardeck.launcher.VirtualLauncher.foregroundAppPackage]），或
- *  - 已知视频应用有**本机**（非 Remote/Connect）媒体会话处于 PLAYING。
+ *  - 已知视频应用有**本机**（非 Remote/Connect）媒体会话处于 PLAYING，**且前台未知**
+ *    （null）——前台是已知的非视频应用/桌面（如 YouTube 后台放着、地图在前台）时恒 0，
+ *    触摸不为后台视频买单。
  * 且必须有音频送车机（没有车机音频时声音从手机出，延迟画面只会更不同步）。
  *
  * **默认值 300 ms 的来由（估算，未实测）**：声音相对 Android 播放时钟落后
@@ -50,7 +52,10 @@ object VideoLipSyncPolicy {
             "com.zdf.android.mediathek",
         )
 
-    enum class Reason { FOREGROUND, MEDIA_SESSION, NONE, NO_AUDIO, DISABLED }
+    /** 前台标记：车机侧是 CarDeck 自绘桌面/仪表盘（已知非视频，区别于 null = 前台未知）。 */
+    const val LAUNCHER_FOREGROUND = "cardeck:launcher"
+
+    enum class Reason { FOREGROUND, MEDIA_SESSION, NON_VIDEO_FOREGROUND, NONE, NO_AUDIO, DISABLED }
 
     enum class Source { SETTING, DEBUG_PROP }
 
@@ -82,6 +87,8 @@ object VideoLipSyncPolicy {
         if (configuredMs <= 0) return Decision(0, Reason.DISABLED, null)
         if (!audioToCar) return Decision(0, Reason.NO_AUDIO, null)
         if (isVideoPackage(foregroundPkg)) return Decision(configuredMs, Reason.FOREGROUND, foregroundPkg)
+        // 已知非视频前台（应用或桌面）：后台视频会话不触发延迟
+        if (foregroundPkg != null) return Decision(0, Reason.NON_VIDEO_FOREGROUND, foregroundPkg)
         val playing = playingLocalPkgs.firstOrNull { isVideoPackage(it) }
         if (playing != null) return Decision(configuredMs, Reason.MEDIA_SESSION, playing)
         return Decision(0, Reason.NONE, null)

@@ -688,8 +688,9 @@
   前导 `audio_phase_lead_ms`=250 → 车机音频缓冲 ~130 ms）Android 看不见（Submix HAL 把读管道算作已播放），
   YouTube 画面因此早于声音。修法 `video/VideoDelayScheduler`（纯逻辑）+ `VideoLipSyncPolicy` +
   `VideoLipSyncController`：**仅当**视频应用在车机前台（`VirtualLauncher.foregroundAppPackage`，launchApp 置、
-  goGrid/GridActivity.onResume/detach 清）**或**已知视频应用有本机 PLAYING 媒体会话
-  （`MediaSessionsState.playingLocalPackages`），且 `audioSender` 在跑时，已编码帧延后 X ms、**PTS 同加 X**
+  goGrid/GridActivity.onResume 置 `LAUNCHER_FOREGROUND`、detach 清为 null=未知）**或**已知视频应用有本机
+  PLAYING 媒体会话（`MediaSessionsState.playingLocalPackages`）**且前台未知**——前台是已知非视频应用/桌面
+  （YouTube 后台播、地图在前）时恒 0（`NON_VIDEO_FOREGROUND`，触摸不为后台视频买单），且 `audioSender` 在跑时，已编码帧延后 X ms、**PTS 同加 X**
   （车机按 PTS 排期 → t+X+L；按到达显示 → t+X，两种模型都对）。其余场景 X=0、纯直通，触摸无额外延迟。
   过渡：延迟按墙钟斜坡（升 0.1 ≈ 300 ms/3 s、降 0.25 ≈ 1.2 s），不冻结、不丢帧（P 帧需参考帧）；
   VideoConfig 到来时先按序送完排队帧再发 config；上限 120 帧/16 MB，超限最老帧提前放行（不丢）；收摊清队列。
