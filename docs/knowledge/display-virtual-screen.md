@@ -658,3 +658,8 @@
   `ScreenDimmer.headlessLock=true`：暗幕吞掉面板触摸、不恢复供电（`PhoneScreenPolicy.panelTouch`）。
   **安全出口**：按电源键（SCREEN_OFF 清锁；第一下系统真休眠——组 0 下车机画面暂停，第二下正常亮屏，
   之后触摸/画面恢复正常）或会话结束（`setSessionActive(false)`/`exitPanelOff` 清锁并恢复面板）。
+- **电源键在显示组 0 下只切换手机面板**（2026-12-01 8T）：09:26:39 按电源键 → `Powering off display group due to
+  power_button (groupId=0)` → CarPlay 虚拟屏 73/74/75 同时熄灭，车机黑屏、09:28:02 拆链。修法
+  `ui/PowerKeyPolicy` + `SessionController.onPhoneSleptDuringSession`：会话推流中且虚拟屏在组 0 时，
+  SCREEN_OFF 后立即 `input keyevent KEYCODE_WAKEUP` 唤醒整组；之前面板由我们断电 → 视为「要用手机」点亮面板，
+  否则视为「锁屏」重新断电。车机画面不中断（同 iPhone）。

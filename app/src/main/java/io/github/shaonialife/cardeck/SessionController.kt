@@ -975,6 +975,8 @@ object SessionController {
                     screenOffPref = DisplayPrefs.screenOffOnConnect(ctx),
                     inDefaultGroup = inDefault,
                 )
+            defaultGroupSession = inDefault == true
+            ScreenDimmer.onSleepDuringSession = { wasPanelOff -> onPhoneSleptDuringSession(wasPanelOff) }
             appendLog("SCREEN: CarPlay 显示组 $groups（默认组0=$inDefault）→ 常亮=${plan.stayAwake} 真息屏=${plan.panelOff} 强制=${plan.forced}")
             if (plan.forced) {
                 appendLog("SCREEN: 虚拟屏在默认显示组 0（系统忽略 OWN_DISPLAY_GROUP）——强制无头模式：屏幕超时最大 + 面板断电")
@@ -995,6 +997,36 @@ object SessionController {
                 enterPhoneScreenOff()
             } else {
                 appendLog("SCREEN: 「连接时真息屏」已关闭——本次仅用暗幕")
+            }
+        }
+    }
+
+    /** CarPlay-Displays liegen in Displaygruppe 0（Schlaf des Handys = Schlaf des Auto-Bilds）。 */
+    @Volatile
+    private var defaultGroupSession = false
+
+    /**
+     * Ein/Aus-Taste während der Sitzung（[io.github.shaonialife.cardeck.ui.PowerKeyPolicy]）：Gruppe 0 sofort
+     * wieder wecken und nur das Panel umschalten – sonst wird das Auto schwarz（8T 2026-12-01 09:26:39）。
+     */
+    private fun onPhoneSleptDuringSession(panelWasOffByUs: Boolean) {
+        val action =
+            io.github.shaonialife.cardeck.ui.PowerKeyPolicy
+                .onSystemSleep(isStreaming(), defaultGroupSession, panelWasOffByUs)
+        if (action == io.github.shaonialife.cardeck.ui.PowerKeyPolicy.Action.NONE) return
+        Bg.run("power-key-in-session") {
+            // KEYCODE_WAKEUP wird vor der Fensterzustellung behandelt（kein Fokusfenster nötig）
+            Shell.exec("input keyevent KEYCODE_WAKEUP", 4_000L)
+            Thread.sleep(400)
+            synchronized(screenPowerLock) { phoneScreenOff = false }
+            if (action == io.github.shaonialife.cardeck.ui.PowerKeyPolicy.Action.WAKE_PANEL_ON) {
+                ScreenDimmer.headlessLock = false
+                ScreenDimmer.exitPanelOff()
+                appendLog("SCREEN: 电源键（显示组 0）——已唤醒系统并点亮手机面板，车机画面继续（再按一次熄屏）")
+            } else {
+                ScreenDimmer.headlessLock = true
+                appendLog("SCREEN: 电源键（显示组 0）——已唤醒系统、手机面板重新断电，车机画面继续")
+                enterPhoneScreenOff()
             }
         }
     }
