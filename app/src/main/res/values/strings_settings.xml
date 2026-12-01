@@ -95,6 +95,8 @@
     <string name="settings_touch_full_off">已关闭完整触摸日志（只出 5s 汇总）</string>
     <string name="settings_audio_reclaim_on">已开启：音频路由自愈</string>
     <string name="settings_audio_reclaim_off">已关闭：音频路由自愈（不再自动断开耳机）</string>
+    <string name="settings_autoplay_on">已开启：上车自动续播</string>
+    <string name="settings_autoplay_off">已关闭：上车自动续播</string>
     <string name="settings_keep_displays_note_on">任何断开（手动/意外）后保留虚拟屏，屏上应用原样存活、页面状态分毫不动；重连成功即恢复原样。每 60s 一个重试窗口，连续 N 窗未恢复则销毁（屏上应用自动挪回手机继续运行）。重装 CarDeck 后重进也能按快照复用。</string>
     <string name="settings_keep_displays_note_off">已关闭：任何断开都立即销毁虚拟屏（屏上应用退出），重连后全新重建。</string>
     <plurals name="settings_retention_retries_value">

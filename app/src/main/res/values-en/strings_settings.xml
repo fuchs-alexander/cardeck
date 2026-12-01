@@ -95,6 +95,8 @@
     <string name="settings_touch_full_off">Full touch log off (5 s summaries only)</string>
     <string name="settings_audio_reclaim_on">On: audio route self-healing</string>
     <string name="settings_audio_reclaim_off">Off: audio route self-healing (headphones are no longer disconnected automatically)</string>
+    <string name="settings_autoplay_on">On: resume music when connecting</string>
+    <string name="settings_autoplay_off">Off: resume music when connecting</string>
     <string name="settings_keep_displays_note_on">After any disconnect (manual or unexpected), the virtual displays are kept: apps on them stay alive with their screen state untouched, and everything is restored on reconnect. Each retry window lasts 60 s; after N windows without recovery they are destroyed (apps move back to the phone and keep running). Reopening after reinstalling CarDeck can also reuse them from the snapshot.</string>
     <string name="settings_keep_displays_note_off">Off: any disconnect destroys the virtual displays immediately (apps on them exit); they are rebuilt from scratch on reconnect.</string>
     <plurals name="settings_retention_retries_value">

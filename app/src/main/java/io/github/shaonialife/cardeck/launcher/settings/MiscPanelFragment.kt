@@ -144,6 +144,30 @@ class MiscPanelFragment : SettingsPanelFragment() {
         reclaimOn.setOnClickListener { applyReclaim(true) }
         reclaimOff.setOnClickListener { applyReclaim(false) }
 
+        // 上车自动续播（默认开，2026-12-01 用户要求，iPhone 同款）
+        val autoplayOn = view.findViewById<TextView>(R.id.btnAutoplayOn)
+        val autoplayOff = view.findViewById<TextView>(R.id.btnAutoplayOff)
+        var autoplayEnabled = DisplayPrefs.autoplayOnConnect(ctx)
+
+        fun refreshAutoplay(enabled: Boolean) {
+            autoplayOn.setBackgroundResource(if (enabled) R.drawable.bg_segment_sel else R.drawable.bg_segment)
+            autoplayOn.setTextColor(if (enabled) 0xFFFFFFFF.toInt() else 0xFF8E8E93.toInt())
+            autoplayOff.setBackgroundResource(if (enabled) R.drawable.bg_segment else R.drawable.bg_segment_sel)
+            autoplayOff.setTextColor(if (enabled) 0xFF8E8E93.toInt() else 0xFFFFFFFF.toInt())
+        }
+
+        refreshAutoplay(autoplayEnabled)
+
+        fun applyAutoplay(enabled: Boolean) {
+            if (enabled == autoplayEnabled) return
+            autoplayEnabled = enabled
+            DisplayPrefs.setAutoplayOnConnect(ctx, enabled)
+            refreshAutoplay(enabled)
+            hostToast(getString(if (enabled) R.string.settings_autoplay_on else R.string.settings_autoplay_off))
+        }
+        autoplayOn.setOnClickListener { applyAutoplay(true) }
+        autoplayOff.setOnClickListener { applyAutoplay(false) }
+
         // 断开保留虚拟屏（2026-11-10）：意外断开保屏复用 + N 个 60s 重试窗口后销毁；
         // 手动断开始终立即销毁（文案写明）。开关关时重试次数置灰。
         val keepOn = view.findViewById<TextView>(R.id.btnKeepDisplaysOn)

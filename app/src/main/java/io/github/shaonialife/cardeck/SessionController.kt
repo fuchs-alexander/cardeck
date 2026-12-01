@@ -1219,6 +1219,54 @@ object SessionController {
         retentionTick = null
     }
 
+    /**
+     * 上车续播（[io.github.shaonialife.cardeck.audio.AutoplayPolicy]）：新会话音频通路建立后，若上次会话结束时
+     * 媒体在播（18h 内）、非通话、非保留期重连（那里由保留期续播负责）、当前未在播 → 恢复最后的媒体应用。
+     */
+    private fun scheduleAutoplayOnConnect(retentionReconnect: Boolean) {
+        val ctx = appContext ?: return
+        Bg.run("autoplay-on-connect") {
+            // Route kurz setzen lassen（SUBMIX/Capture gerade gestartet）
+            Thread.sleep(1_500)
+            if (audioSender?.isRunning != true) return@run
+            val decision =
+                io.github.shaonialife.cardeck.audio.AutoplayPolicy.decide(
+                    io.github.shaonialife.cardeck.audio.AutoplayPolicy.Input(
+                        enabled = DisplayPrefs.autoplayOnConnect(ctx),
+                        lastEnd =
+                            io.github.shaonialife.cardeck.media.MediaResume
+                                .loadLastEnd(ctx),
+                        nowMs = System.currentTimeMillis(),
+                        inCall =
+                            io.github.shaonialife.cardeck.media.MediaResume
+                                .inCall(ctx) ||
+                                currentClient?.modesState?.phoneCall == true,
+                        retentionReconnect = retentionReconnect,
+                        alreadyPlaying =
+                            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                                .isMusicActive(ctx) ||
+                                MediaSessionsState.nowPlaying?.playing == true,
+                    ),
+                )
+            if (decision != io.github.shaonialife.cardeck.audio.AutoplayPolicy.Decision.PLAY) {
+                appendLog("AUDIO: 上车续播跳过（$decision）")
+                return@run
+            }
+            val last =
+                io.github.shaonialife.cardeck.media.MediaResume
+                    .loadLastEnd(ctx)
+            val how =
+                runCatching {
+                    io.github.shaonialife.cardeck.media.MediaResume
+                        .play(ctx, last?.packageName)
+                }.getOrElse { "失败：${it.message}" }
+            // einmalig：nicht bei jedem schnellen Neuaufbau erneut starten
+            io.github.shaonialife.cardeck.media.MediaResume
+                .clearLastEnd(ctx)
+            appendLog("AUDIO: 上车续播——恢复上次会话结束时在播的媒体（${last?.packageName ?: "?"}，$how）")
+        }
+    }
+
     /** 保留态屏刚被复用（本轮是保留期内的重连）——音频起来时据此决定是否续播。 */
     @Volatile
     private var retentionJustReused = false
@@ -1285,6 +1333,15 @@ object SessionController {
                 waitMs = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) 0 else 300,
             )
         lastStopPausedMedia = paused
+        // „Musik beim Einsteigen fortsetzen“: Zustand VOR unserer Pause merken（persistiert，über Nacht）
+        io.github.shaonialife.cardeck.media.MediaResume.saveLastEnd(
+            ctx,
+            io.github.shaonialife.cardeck.audio.AutoplayPolicy.LastEnd(
+                playing = paused,
+                endedAtMs = System.currentTimeMillis(),
+                packageName = MediaSessionsState.nowPlaying?.pkg,
+            ),
+        )
         if (paused) {
             appendLog("AUDIO: $lastStopReason——停采集前已暂停媒体（焦点请求结果=$focus），防止回落扬声器外放")
         }
@@ -2535,6 +2592,8 @@ object SessionController {
                 }
             onAudioSenderChanged?.invoke()
             if (started) {
+                val wasRetentionReconnect = retentionJustReused
+                scheduleAutoplayOnConnect(wasRetentionReconnect)
                 // Hook erst nach erfolgreichem Start: Fehlerpfade in start() rufen stop() und dürften
                 // sonst vorher laufende Musik pausieren（Re-Review P2）
                 sender.beforeRouteRelease = { pauseMediaBeforeRouteRelease() }

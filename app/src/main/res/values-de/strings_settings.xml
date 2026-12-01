@@ -95,6 +95,8 @@
     <string name="settings_touch_full_off">Vollständiges Touch-Log aus (nur 5-s-Zusammenfassungen)</string>
     <string name="settings_audio_reclaim_on">An: Audio-Routing selbst reparieren</string>
     <string name="settings_audio_reclaim_off">Aus: Audio-Routing selbst reparieren (Kopfhörer werden nicht mehr automatisch getrennt)</string>
+    <string name="settings_autoplay_on">An: Musik beim Einsteigen fortsetzen</string>
+    <string name="settings_autoplay_off">Aus: Musik beim Einsteigen fortsetzen</string>
     <string name="settings_keep_displays_note_on">Nach jeder Trennung (manuell oder unerwartet) bleiben die virtuellen Displays erhalten: Die Apps darauf laufen weiter, ihr Zustand bleibt unverändert, und nach erfolgreicher Neuverbindung ist alles wie vorher. Alle 60 s gibt es ein Wiederholungsfenster; nach N Fenstern ohne Wiederherstellung werden sie gelöscht (die Apps wechseln aufs Handy und laufen dort weiter). Auch nach einer Neuinstallation von CarDeck lassen sie sich beim erneuten Öffnen per Snapshot wiederverwenden.</string>
     <string name="settings_keep_displays_note_off">Aus: Jede Trennung löscht die virtuellen Displays sofort (die Apps darauf werden beendet); bei der Neuverbindung werden sie neu aufgebaut.</string>
     <plurals name="settings_retention_retries_value">

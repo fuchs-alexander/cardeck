@@ -118,6 +118,8 @@
     <string name="layout_misc_input_tuning_desc">Zum Ausprobieren erhöhen, wenn die Eingabe hakt, die Bildrate aber normal ist (Ereignisstau). Änderungen wirken beim Ziehen</string>
     <string name="layout_misc_audio_route_heal">Audioweg selbst reparieren</string>
     <string name="layout_misc_audio_route_heal_desc">Übernimmt während der Verbindung ein Bluetooth-Gerät die Medienausgabe (z. B. Kopfhörer verbinden sich neu, die Head-Unit wird stumm), wird dieses Gerät automatisch getrennt und der Ton wiederhergestellt.</string>
+    <string name="layout_misc_autoplay">Musik beim Einsteigen fortsetzen</string>
+    <string name="layout_misc_autoplay_desc">Setzt nach dem Verbinden die Wiedergabe fort, die beim letzten Trennen lief (innerhalb von 18 Stunden; nicht, wenn du pausiert hattest, während eines Anrufs oder beim Wiederverbinden innerhalb der Retention).</string>
     <string name="layout_misc_keep_vd">Virtuelles Display beim Trennen behalten</string>
     <string name="layout_misc_retry_windows">Wiederholungsfenster</string>
     <string name="layout_misc_keep_vd_desc">Nach jeder Trennung (manuell/unerwartet) bleibt das virtuelle Display erhalten. Die Apps darauf laufen weiter, ihr Zustand bleibt unverändert; nach erfolgreicher Wiederverbindung ist alles wie vorher. Alle 60 s ein Wiederholungsfenster; ohne Wiederherstellung nach N Fenstern in Folge wird es gelöscht (die Apps wechseln zurück aufs Handy und laufen weiter). Auch nach einer Neuinstallation von CarDeck lässt sich der Snapshot wiederverwenden.</string>
