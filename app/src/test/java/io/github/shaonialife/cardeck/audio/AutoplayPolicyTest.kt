@@ -55,3 +55,42 @@ class AutoplayPolicyTest {
         assertEquals(null, AutoplayPolicy.LastEnd.decode(null))
     }
 }
+
+/**
+ * 8T 01.12. 09:26:25: Spotify Connect zum S24 (volumeType=REMOTE) erscheint als aktive Session mit PLAYING.
+ * Weder der Pause-Hook noch das Fortsetzen dürfen eine Remote-Wiedergabe auf einem anderen Gerät steuern.
+ */
+class LocalSessionTest {
+    @Test
+    fun remotePlaybackDoesNotCountAsLocalPlaying() {
+        val remote =
+            io.github.shaonialife.cardeck.media.MediaSessionsState
+                .NowPlaying(title = "x", artist = null, playing = true, local = false)
+        val local =
+            io.github.shaonialife.cardeck.media.MediaSessionsState
+                .NowPlaying(title = "x", artist = null, playing = true)
+        assertEquals(false, remote.playingLocally)
+        assertEquals(true, local.playingLocally)
+    }
+
+    @Test
+    fun picksOnlyLocalControllerForPackage() {
+        val sessions = listOf("com.spotify.music" to true, "com.spotify.music" to false, "app.morphe.android.youtube" to false)
+        // Paar = (Paket, isRemote)
+        assertEquals(
+            1,
+            io.github.shaonialife.cardeck.media.MediaResume
+                .pickLocalIndex(sessions, "com.spotify.music"),
+        )
+        assertEquals(
+            null,
+            io.github.shaonialife.cardeck.media.MediaResume
+                .pickLocalIndex(listOf("com.spotify.music" to true), "com.spotify.music"),
+        )
+        assertEquals(
+            1,
+            io.github.shaonialife.cardeck.media.MediaResume
+                .pickLocalIndex(sessions, null),
+        )
+    }
+}

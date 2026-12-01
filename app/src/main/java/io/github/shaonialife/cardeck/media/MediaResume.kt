@@ -33,6 +33,15 @@ object MediaResume {
             .apply()
     }
 
+    /** Index der ersten LOKALEN Session（optional des Pakets）；Remote（Spotify Connect）nie. */
+    fun pickLocalIndex(
+        sessions: List<Pair<String, Boolean>>,
+        packageName: String?,
+    ): Int? =
+        sessions
+            .indexOfFirst { (pkg, remote) -> !remote && (packageName == null || pkg == packageName) }
+            .takeIf { it >= 0 }
+
     /** Anruf/VoIP/Klingeln aktiv (Audio-Modus). */
     fun inCall(context: Context): Boolean {
         val mode = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode
@@ -53,9 +62,19 @@ object MediaResume {
         val controller =
             runCatching {
                 val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-                manager
-                    .getActiveSessions(MediaListenerService.componentName(context))
-                    .firstOrNull { packageName == null || it.packageName == packageName }
+                val sessions = manager.getActiveSessions(MediaListenerService.componentName(context))
+                val idx =
+                    pickLocalIndex(
+                        sessions.map {
+                            it.packageName to
+                                (
+                                    it.playbackInfo?.playbackType ==
+                                        android.media.session.MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
+                                )
+                        },
+                        packageName,
+                    )
+                idx?.let { sessions[it] }
             }.getOrNull()
         if (controller != null) {
             controller.transportControls.play()
