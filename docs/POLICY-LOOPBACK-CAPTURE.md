@@ -6,14 +6,37 @@ The existing `audio_capture_prefer_submix` preference is unchanged. With privile
 root Shizuku starts the existing genuine UID-2000 helper. At **44100 Hz** it now tries a dynamic
 AudioPolicy mix first:
 
-- MEDIA and GAME only; `LOOP_BACK` (2), **without RENDER**.
+- Exactly MEDIA (1), GAME (14) and ASSISTANCE_NAVIGATION_GUIDANCE (12);
+  `LOOP_BACK` (2), **without RENDER**. Same-dimension usage rules are alternatives (OR),
+  with no UID/capture-preset intersection. VOICE_COMMUNICATION (2), ALARM (4), NOTIFICATION (5),
+  SONIFICATION (13), ASSISTANT (16) and all other usages are not added.
 - PCM16 stereo, 44100 Hz. AudioRecord uses internal source 8 and the mix's registered,
   nonempty, non-`"0"` address.
 - Manual AudioRecord construction: no `createAudioRecordSink`, Java `fixedVolume`,
   `allowPrivilegedPlaybackCapture`, volume API, normalization, or AGC.
 - Native policy routing supplies unity gain independently of the phone's MEDIA index/mute.
-  Matching media is diverted rather than rendered on the phone. This does **not** silence calls,
-  alarms, notifications, or other unmatched usages.
+  Matching tracks are diverted rather than rendered on the phone. Client track gains and
+  VolumeShaper ducking still apply; output unity gain is **not** track normalization.
+  This does **not** silence calls, alarms, notifications, or other unmatched usages.
+
+### Navigation and ducking scope
+
+The navigation extension changes only the usage whitelist of the existing single media mix.
+There is no new focus policy/listener, capture-side gain adjustment, Alternate Audio/type-101 stream,
+or timing/lead change. The existing session-exit pause/focus guard is unchanged.
+Apps/framework remain responsible for requesting focus and ducking/pausing their own playback.
+LOS24 automatic `duckPlayers` does not cover AAudio tracks: an AAudio Spotify session must react
+through its app focus callback. Do not promise Spotify will always duck by 14 dB.
+
+Separate 8T hardware evidence:
+`logs/2026-12-01_22-18-34_8t-navigation-probe/RESULT.md` in the parent project
+(`synthetic/transcript.txt`, source `8t/navigation-audio-probe/`). With the same policy/recorder
+and controlled track shaper, MEDIA 440 Hz gain went from about 1 to 0.199948 and back to 1;
+NAV 997 Hz stayed about 1.000011 while active. This proves native track-shaper mixing survives
+the phone-volume-independent output, **not** automatic focus behavior or Maps/Spotify integration.
+Real Maps usage/focus behavior and the product mix in the BMW still need verification.
+There is no guaranteed iPhone-equivalent announcement level or ducking of the BMW's FM/other sources.
+Lip-sync work concerns YouTube/video only; this navigation change does not tune music latency.
 
 The device evidence predates this product integration: the external standalone probe on the 8T
 captured synthetic live volume/mute changes at unity gain and a local Spotify music track with
@@ -30,6 +53,10 @@ Shell Shizuku's existing direct capture path also remains legacy.
 The pre-existing PlaybackCapture preference/fallback remains available but excludes effective
 `NO_MEDIA_PROJECTION` sources, including the observed Spotify music track. It has **no**
 new phone-volume-independence guarantee. Its existing phone mute/restore behavior is unchanged.
+The navigation extension does not validate or guarantee NAV capture in PlaybackCapture: its
+pre-existing usage matching, projection eligibility and source capture restrictions remain in force.
+Legacy-SUBMIX navigation behavior is untested; no navigation/ducking guarantee is transferred to
+either fallback from the standalone policy experiment.
 
 Backend readiness is reported to the host before PCM is published. App and helper logs use
 `AUDIO BACKEND: policy-loopback`, `AUDIO DEGRADED: ...`, or `AUDIO FATAL: ...`.
@@ -111,3 +138,14 @@ death handling, helper cancellation and platform hidden APIs (standalone platfor
 Test/build transcripts are local under
 `/private/var/folders/7v/h8gr1dw17r993yc1mpgb0rxr0000gn/T/opencode/policy-*.log`.
 No device commands or dependency installation were used.
+
+## Navigation extension checklist
+
+- [x] Clean `fix-navigation-policy-capture` at `69592c0`; 400-test baseline supplied by main session.
+- [x] RED: owner whitelist, real framework criteria and actual usage matcher lacked NAV 12.
+- [x] GREEN: exact 1/14/12 owner selection feeds real Android builders; usages 0..16 checked,
+  including explicit call/alarm/notification/sonification/assistant exclusions.
+- [x] Lifetime/cleanup, focus ownership, gain and timing/lead left unchanged.
+- [x] Full offline checks: 401 JVM tests, zero failures/errors; Spotless, Lint (0 errors,
+  124 warnings, 102 filtered by baseline) and debug assemble successful.
+- [x] Independent re-review approved commit/push with no evidenced blockers.

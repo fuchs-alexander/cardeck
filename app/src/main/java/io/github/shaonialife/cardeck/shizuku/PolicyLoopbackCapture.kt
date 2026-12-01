@@ -47,7 +47,7 @@ internal class PolicyLoopbackCapture(
         try {
             // Registration may throw AFTER the service accepted the route.
             registered = true
-            val address = platform.register(Request(listOf(1, 14), 2, sampleRate))
+            val address = platform.register(Request(listOf(1, 14, 12), 2, sampleRate))
             check(address.isNotEmpty() && address != "0") { "Policy requires a dynamic nonzero address" }
             recorderCreated = true
             platform.createRecord(address, sampleRate)

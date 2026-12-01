@@ -37,12 +37,12 @@ class PolicyLoopbackCaptureTest {
 
     // A wrong route flag/usage/format, address-zero recorder, or release-before-pause breaks these.
     @Test
-    fun routesMediaAndGameWithoutRenderingAndUsesRegisteredAddress() {
+    fun routesOnlyMediaGameAndNavigationWithoutRenderingAndUsesRegisteredAddress() {
         val platform = Platform()
         val capture = PolicyLoopbackCapture(platform) { platform.events += "pause" }
         capture.start(44100)
         assertNotNull(platform.request)
-        assertEquals(listOf(1, 14), platform.request!!.usages)
+        assertEquals(listOf(1, 14, 12), platform.request!!.usages)
         assertEquals(2, platform.request!!.routeFlags)
         assertEquals(44100, platform.request!!.sampleRate)
         assertEquals("registered-mix-17", platform.recordAddress)

@@ -55,20 +55,22 @@ class AndroidPolicyLoopbackTest {
 
     // Exercise the real hidden rule/mix/policy builders; only the external Binder registration is replaced.
     @Test
-    fun nativeRegistrationReceivesOnlyMediaGameLoopbackPcm16StereoAndNoPrivilegedOptIn() {
+    fun nativeRegistrationReceivesOnlyMediaGameNavigationLoopbackPcm16StereoAndNoPrivilegedOptIn() {
         PolicyManager.registered = null
         val platform = AndroidPolicyLoopback(ApplicationProvider.getApplicationContext())
         try {
-            val address = platform.register(PolicyLoopbackCapture.Request(listOf(1, 14), 2, 44100))
-            assertNotEquals("0", address)
-            assertTrue(address.isNotEmpty())
+            startRealOwnerWithFrameworkRules(platform)
             val policy = PolicyManager.registered
             assertNotNull("Native registration never received a policy", policy)
-            val config = call(policy!!, "getConfig")
+            assertEquals(false, call(policy!!, "isFocusPolicy"))
+            assertEquals(false, call(policy, "hasFocusListener"))
+            val config = call(policy, "getConfig")
             val mixes = call(config, "getMixes") as List<*>
             assertEquals(1, mixes.size)
             val mix = mixes.single()!!
-            assertEquals(address, call(mix, "getRegistration"))
+            val address = call(mix, "getRegistration") as String
+            assertNotEquals("0", address)
+            assertTrue(address.isNotEmpty())
             assertEquals(2, call(mix, "getRouteFlags"))
             val format = call(mix, "getFormat") as AudioFormat
             assertEquals(44100, format.sampleRate)
@@ -77,13 +79,55 @@ class AndroidPolicyLoopbackTest {
             val rule = call(mix, "getRule")
             assertEquals(false, call(rule, "allowPrivilegedMediaPlaybackCapture"))
             val criteria = call(rule, "getCriteria") as List<*>
-            assertEquals(listOf(1, 14), criteria.map { (call(call(it!!, "getAudioAttributes"), "getUsage") as Int) }.sorted())
-            assertEquals(listOf(1, 1), criteria.map { call(it!!, "getRule") })
+            assertEquals(listOf(1, 12, 14), criteria.map { (call(call(it!!, "getAudioAttributes"), "getUsage") as Int) }.sorted())
+            // Same-dimension usage rules are alternatives, with no UID/capture-preset intersection.
+            assertEquals(listOf(1, 1, 1), criteria.map { call(it!!, "getRule") })
         } finally {
             // Test owns its platform thread; no test-only teardown API in production.
             val field = AndroidPolicyLoopback::class.java.getDeclaredField("callbacks").apply { isAccessible = true }
             (field.get(platform) as HandlerThread).quitSafely()
         }
+    }
+
+    @Test
+    fun realFrameworkRuleMatchesNavigationButNotCallsAlarmsNotificationsSonificationOrAssistant() {
+        PolicyManager.registered = null
+        val platform = AndroidPolicyLoopback(ApplicationProvider.getApplicationContext())
+        try {
+            startRealOwnerWithFrameworkRules(platform)
+            val mixes = call(call(checkNotNull(PolicyManager.registered), "getConfig"), "getMixes") as List<*>
+            val rule = call(mixes.single()!!, "getRule")
+            val affects =
+                rule.javaClass
+                    .getDeclaredMethod("isAffectingUsage", Int::class.javaPrimitiveType)
+                    .apply { isAccessible = true }
+            // Hand-derived whitelist; exercises the framework rule, not a local fake matcher.
+            for (usage in 0..16) {
+                assertEquals(
+                    "usage=$usage (2=call, 4=alarm, 5=notification, 13=sonification, 16=assistant)",
+                    usage == 1 || usage == 12 || usage == 14,
+                    affects.invoke(rule, usage),
+                )
+            }
+        } finally {
+            val field = AndroidPolicyLoopback::class.java.getDeclaredField("callbacks").apply { isAccessible = true }
+            (field.get(platform) as HandlerThread).quitSafely()
+        }
+    }
+
+    private fun startRealOwnerWithFrameworkRules(platform: AndroidPolicyLoopback) {
+        // Keep owner selection and real Android rule/mix/policy builders in the exercised path.
+        // Only native recorder startup is omitted in this rule-config test (tested separately).
+        val registrationOnly =
+            object : PolicyLoopbackCapture.Platform by platform {
+                override fun createRecord(
+                    address: String,
+                    sampleRate: Int,
+                ) = Unit
+
+                override fun startRecord() = Unit
+            }
+        PolicyLoopbackCapture(registrationOnly) {}.start(44100)
     }
 
     @Implements(AudioManager::class)
