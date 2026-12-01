@@ -118,7 +118,9 @@ object SubmixCaptureMain {
                     startGate.ensureActive()
                     candidate.start(rate)
                     backend = "policy-loopback"
-                    System.err.println("AUDIO BACKEND: policy-loopback; native unity gain; MEDIA/GAME LOOP_BACK only")
+                    System.err.println(
+                        "AUDIO BACKEND: policy-loopback; native unity gain; MEDIA/GAME/NAVIGATION LOOP_BACK only; track ducking preserved",
+                    )
                 } catch (error: Throwable) {
                     // Never overlap routes or silently discard unknown cleanup ownership.
                     check(candidate.closed) { "Policy cleanup incomplete; refusing legacy overlap: $error" }

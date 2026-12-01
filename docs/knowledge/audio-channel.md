@@ -249,3 +249,16 @@
   verifizierte PID/Kernel-Startzeit plus private START-Freigabe; unbekannte Ownership blockiert
   Replacement. Auch vor internem Legacy-Fallback native Mix-Leere nachweisen:
   LOS24 kann `removeMixes`-Fehler trotz normaler unregister-Rückkehr verwerfen.
+
+- **Navigation im Policy-Mix (2026-12-01, Produkt-Geräteabnahme offen)**:
+  Exakte Usage-Whitelist jetzt MEDIA 1 / GAME 14 / NAVIGATION_GUIDANCE 12 (OR, ohne UID-Filter).
+  VOICE_COMMUNICATION 2, ALARM 4, NOTIFICATION 5, SONIFICATION 13 und ASSISTANT 16 bleiben draußen.
+  Keine eigene FocusPolicy, kein Alternate-Audio-Stream, keine Gain-/Timing-/Lead-Änderung.
+  Standalone-8T-Beleg im Elternprojekt `logs/2026-12-01_22-18-34_8t-navigation-probe/RESULT.md`:
+  kontrollierter Track-Shaper senkt MEDIA auf ca. 0,199948 bei NAV ca. 1,000011 und restauriert
+  MEDIA danach. Native Ausgangs-Unity-Gain erhält also Client-TrackGain/VolumeShaper; dies beweist
+  weder automatisches Fokus-Ducking noch reale Maps-/Spotify-Zusammenarbeit. LOS24 `duckPlayers`
+  deckt AAudio nicht ab; Spotify muss ggf. selbst auf Fokusverlust reagieren. Keine garantierten
+  −14 dB, iPhone-Ansagepegel oder BMW-FM-Absenkung. PlaybackCapture unverändert und dadurch nicht
+  als NAV-fähig validiert; Legacy-Navigation ungetestet. Lip-Sync-Priorität bleibt YouTube/Video,
+  Musiklatenz ist kein Anlass für Timingänderungen. Cleanup-Vertrag unverändert.

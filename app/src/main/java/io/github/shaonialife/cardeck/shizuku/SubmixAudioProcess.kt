@@ -149,7 +149,7 @@ internal class SubmixAudioProcess private constructor(
                                 onReady(if (line.endsWith("backend=policy-loopback")) "policy-loopback" else "legacy-submix")
                                 log(
                                     if (line.endsWith("backend=policy-loopback")) {
-                                        "AUDIO BACKEND: policy-loopback; native unity gain; MEDIA/GAME diverted, no local render"
+                                        "AUDIO BACKEND: policy-loopback; native unity gain; MEDIA/GAME/NAVIGATION diverted, track ducking preserved, no local render"
                                     } else {
                                         "AUDIO DEGRADED: legacy-submix; PHONE VOLUME/MUTE AFFECT CAPTURE; no full-volume guarantee"
                                     },

@@ -2537,7 +2537,7 @@ object SessionController {
                         synchronized(producerPauseLock) { producerPaused = false }
                         appendLog(
                             if (backend == "policy-loopback") {
-                                "AUDIO BACKEND: policy-loopback; native unity gain, independent of phone MEDIA volume/mute; MEDIA/GAME diverted without local render"
+                                "AUDIO BACKEND: policy-loopback; phone MEDIA volume/mute independent; MEDIA/GAME/NAVIGATION diverted, track gain/ducking preserved"
                             } else {
                                 "AUDIO DEGRADED: legacy-submix; PHONE VOLUME/MUTE AFFECT CAPTURE; no full-volume guarantee"
                             },
