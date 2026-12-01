@@ -39,6 +39,9 @@ object DisplayPrefs {
     /** 音频路由自愈默认值：默认开（断开的是会话期间抢走媒体输出的蓝牙设备）。 */
     const val AUDIO_ROUTE_RECLAIM_DEFAULT = true
 
+    /** Musik beim Einsteigen fortsetzen（wie iPhone）——Standard an。 */
+    const val AUTOPLAY_ON_CONNECT_DEFAULT = true
+
     /**
      * 意外断开保留虚拟屏（2026-11-10）：默认开——车机软件拆链/WiFi 断/熄火后保留
      * 虚拟屏与屏上应用，自动重连成功即复用（应用状态连续）。手动断开始终立即销毁。
@@ -139,6 +142,24 @@ object DisplayPrefs {
     private const val KEY_HID_RAW_LOG = "hid_raw_log"
     private const val KEY_TOUCH_FULL_LOG = "touch_full_log"
     private const val KEY_AUDIO_ROUTE_RECLAIM = "audio_route_reclaim"
+    private const val KEY_AUTOPLAY_ON_CONNECT = "autoplay_on_connect"
+
+    fun autoplayOnConnect(context: Context): Boolean =
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTOPLAY_ON_CONNECT, AUTOPLAY_ON_CONNECT_DEFAULT)
+
+    fun setAutoplayOnConnect(
+        context: Context,
+        enabled: Boolean,
+    ) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTOPLAY_ON_CONNECT, enabled)
+            .apply()
+    }
+
     private const val KEY_KEEP_DISPLAYS = "keep_displays_on_disconnect"
     private const val KEY_KEEP_ORIENTATION_ALIVE = "keep_orientation_alive_on_teardown"
     private const val KEY_AUDIO_CAPTURE_PREFER_SUBMIX = "audio_capture_prefer_submix"

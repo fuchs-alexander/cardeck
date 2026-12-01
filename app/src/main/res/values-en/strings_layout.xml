@@ -118,6 +118,8 @@
     <string name="layout_misc_input_tuning_desc">Increase to experiment if input lags while the frame rate is normal (event dispatch backlog); changes apply as you drag</string>
     <string name="layout_misc_audio_route_heal">Audio route self-healing</string>
     <string name="layout_misc_audio_route_heal_desc">If media output is taken over by a Bluetooth device while connected (e.g. headphones reconnecting, leaving the head unit silent), that device is disconnected automatically to restore audio.</string>
+    <string name="layout_misc_autoplay">Resume music when connecting</string>
+    <string name="layout_misc_autoplay_desc">After connecting, resumes the media that was playing when the last session ended (within 18 hours; not if you had paused it, during a call, or on a quick reconnect).</string>
     <string name="layout_misc_keep_vd">Keep virtual display on disconnect</string>
     <string name="layout_misc_retry_windows">Retry windows</string>
     <string name="layout_misc_keep_vd_desc">After any disconnect (manual/unexpected) the virtual display is kept, its apps stay alive with their state untouched; a successful reconnect restores everything. One retry window every 60 s; if not restored after N consecutive windows, it is destroyed (its apps move back to the phone and keep running). Snapshots can be reused even after reinstalling CarDeck.</string>

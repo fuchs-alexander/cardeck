@@ -232,3 +232,8 @@
   `su -c 'am start-foreground-service -n io.github.shaonialife.cardeck/.service.CarPlayService -a io.github.shaonialife.cardeck.action.DEBUG_SCO_ON'`
   （`…DEBUG_SCO_OFF` 撤销）；日志 `CALL hfp=… sco=… route=… action=… mode=… inputs=[…]`。待测：SCO 开启时
   SUBMIX 媒体流是否被车机降级/暂停（看 AUDIO 推流 pps/非零率与车机侧听感）。
+- **上车自动续播**（2026-12-01，用户要求，iPhone 同款；杂项设置，默认开）：停采集钩子在暂停前记下
+  「是否在播 + 包名 + 时间」（`MediaResume`，持久化），新会话音频起来 1.5s 后按 `AutoplayPolicy` 决定续播：
+  18h 窗口（覆盖「傍晚停车-次晨出发」12–16h，不覆盖多日停放）；手动暂停过（结束时不在播）、通话/响铃、
+  保留期重连（由保留期续播负责，防双播）、已在播时不触发；优先 MediaController.play()，否则 MEDIA_PLAY 键；
+  一次性（触发后清记录）。日志 `AUDIO: 上车续播——…` / `上车续播跳过（原因）`。

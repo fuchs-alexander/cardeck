@@ -125,6 +125,8 @@
     <string name="layout_misc_input_tuning_desc">交互滞后但帧率正常（事件派发堆积）时调高试验；拖动即时生效</string>
     <string name="layout_misc_audio_route_heal">音频路由自愈</string>
     <string name="layout_misc_audio_route_heal_desc">连接期间检测到媒体输出被蓝牙设备抢走（耳机回连等，车机侧会变无声）时，自动断开该设备恢复声音。</string>
+    <string name="layout_misc_autoplay">上车自动续播</string>
+    <string name="layout_misc_autoplay_desc">连接建立后自动继续播放上次断开时正在播放的媒体（18 小时内；手动暂停过、通话中或保留期重连时不会触发）。</string>
     <string name="layout_misc_keep_vd">断开保留虚拟屏</string>
     <string name="layout_misc_retry_windows">重试窗口</string>
     <string name="layout_misc_keep_vd_desc">任何断开（手动/意外）后保留虚拟屏，屏上应用原样存活、页面状态分毫不动；重连成功即恢复原样。每 60s 一个重试窗口，连续 N 窗未恢复则销毁（屏上应用自动挪回手机继续运行）。重装 CarDeck 后重进也能按快照复用。</string>
