@@ -870,6 +870,8 @@ class AirPlayLink(
     fun close() {
         // 推迟中的媒体启动不必等到超时（会话已在拆）
         planGate.signal("closed")
+        // 实验 B：排队中的应答在会话已关时自行跳过（句柄 0 / 链已换），不中断进行中的 JNI
+        answerCommExecutor?.shutdown()
         stopTunnelDataPlane()
         teardownSession()
         timingServer.stop()
@@ -1651,11 +1653,11 @@ class AirPlayLink(
         planGate.signal("superseded") // 旧闸门上若有等待者，放行
         planGate = MediaPlanGate()
         if (!eofSettings.active) return
-        val round = EofRound(eofSettings.mode) { android.os.SystemClock.uptimeMillis() }
+        val round = EofRound(eofSettings.mode, eofSettings.answerComm.code) { android.os.SystemClock.uptimeMillis() }
         eofRound = round
         log(
             "EOFEXP: 事件通道连上 = t0 mode=${eofSettings.mode.code} timeout=${eofSettings.timeoutMs}ms " +
-                "iap_trace=${eofSettings.iapTrace}",
+                "iap_trace=${eofSettings.iapTrace} answer_comm=${eofSettings.answerComm.code}",
         )
         Thread({
             try {
@@ -1687,6 +1689,44 @@ class AirPlayLink(
         // 闸门：AA03 = Rust 同一 dispatch 内发通知波并记 plan complete；-3 = PHASE1_DONE（若 Rust 发）
         if (msgId == EofRound.AUTH_RESPONSE) planGate.signal("aa03")
         if (msgId == -3) planGate.signal("phase1_done")
+    }
+
+    /** 实验 B 单线程执行器（answer_comm≠0 时才建；close 时关）。 */
+    private val answerCommExecutor: java.util.concurrent.ExecutorService? =
+        if (eofSettings.answerComm.enabled) {
+            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "answer-comm").apply { isDaemon = true }
+            }
+        } else {
+            null
+        }
+
+    /** 为一条隧道会话建应答器（每会话一个 = 每会话每 msgId 至多一次）；answer_comm=0 → null。 */
+    private fun newAnswerCommResponder(link: NativeTunnelIap2Link): AnswerCommResponder? {
+        val executor = answerCommExecutor ?: return null
+        val mode = eofSettings.answerComm
+        log("ANSWERCOMM: 启用 mode=${mode.code}（4155=${mode.answersCallState} 4158=${mode.answersCommunications}）")
+        val safeExecutor =
+            java.util.concurrent.Executor { task ->
+                try {
+                    executor.execute(task)
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    log("ANSWERCOMM: 执行器已关，丢弃")
+                }
+            }
+        return AnswerCommResponder(
+            mode = mode,
+            executor = safeExecutor,
+            send = { bytes -> if (iapLink === link) link.sendControlIfAlive(bytes) else null },
+            log = { line -> log(line) },
+            sinceMs = { eofRound?.sinceConnectMs() },
+            onSent = { answerId, rc -> eofRound?.noteAnswer(answerId, rc) },
+            afterFirstSend = {
+                // 只读诊断：comm 类（kind 2）入站事件队列（隧道侧无其他消费者；BT 链 pacer 也每秒取）
+                val ev = if (iapLink === link) link.takeEventsIfAlive(2) else null
+                log("ANSWERCOMM: comm-events(kind=2) " + (ev?.take(300) ?: "-"))
+            },
+        )
     }
 
     private fun traceIapTx(data: ByteArray) {
@@ -1786,7 +1826,13 @@ class AirPlayLink(
                 ).also {
                     it.onMediaKey = { keyCode -> onMediaKey?.invoke(keyCode) }
                     it.onNavKey = { keyCode -> onNavKey?.invoke(keyCode) }
-                    it.onSessionMessage = { msgId, bytes -> onTunnelSessionMessage(msgId, bytes) }
+                    // 实验 B（answer_comm=0 → null，钩与原来完全一致）：回调里只判定+投递到
+                    // answer-comm 线程，绝不在 Rust 回调线程上发送
+                    val responder = newAnswerCommResponder(it)
+                    it.onSessionMessage = { msgId, bytes ->
+                        onTunnelSessionMessage(msgId, bytes)
+                        responder?.onSessionMessage(msgId)
+                    }
                     armTunnelFlow(it)
                     iapLink = it
                 }
