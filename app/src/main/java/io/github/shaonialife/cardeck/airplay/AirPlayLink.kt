@@ -752,7 +752,21 @@ class AirPlayLink(
         val h = sessionPumpHandle
         if (h == 0L || h != controlSessionHandle) return
         val sock = socket?.takeUnless { it.isClosed } ?: return
-        drainRustOutbound(h, sock.getOutputStream(), pendingFlushReason)
+        val out = sock.getOutputStream()
+        // 句柄复核在 rtspWriteLock 内（take 之前）：close() 先清句柄、再过同一把锁，
+        // 然后才 Destroy——冲洗线程不会拿已销毁句柄 take（无 use-after-free）。
+        val bytes =
+            controlDrainer.drain(true, {
+                if (h == sessionPumpHandle && h == controlSessionHandle) {
+                    NativeBridge.nativeAirplayTakeOutbound(h)
+                } else {
+                    null
+                }
+            }) { b ->
+                out.write(b)
+                out.flush()
+            } ?: return
+        noteCtrlDrain(bytes.size, pendingFlushReason)
     }
 
     private fun onControlFlushError(error: Throwable) {
@@ -915,8 +929,7 @@ class AirPlayLink(
         planGate.signal("closed")
         // 实验 B：排队中的应答在会话已关时自行跳过（句柄 0 / 链已换），不中断进行中的 JNI
         answerCommExecutor?.shutdown()
-        // 冲洗线程：已排队的仍跑完（atomic 排空与 teardown 互斥），新请求被拒（CTRLFLUSH 日志≤3 行）
-        ctrlFlushExecutor?.shutdown()
+        // 冲洗执行器不关（runFlow 每轮 connect 前都 close；空闲线程自行退出）
         stopTunnelDataPlane()
         teardownSession()
         timingServer.stop()
@@ -938,13 +951,12 @@ class AirPlayLink(
         controlSessionHandle = 0L
         setupTraceReadKey = null
         if (sessionPumpHandle == h) sessionPumpHandle = 0L
-        // 句柄销毁前等冲洗线程收尾（不让它在 Destroy 之后还拿着旧句柄 take）
-        ctrlFlushExecutor?.let { ex ->
-            if (Thread.currentThread().name != CTRL_FLUSH_THREAD) {
-                runCatching { ex.awaitTermination(CTRL_FLUSH_CLOSE_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }
-            }
+        // 句柄销毁前过一次 rtspWriteLock：进行中的冲洗 take/写网收尾（socket 已关，写网
+        // 立即失败不会久等）；之后的冲洗在锁内复核句柄已清，不再 take（防 use-after-free）
+        if (h != 0L) {
+            synchronized(rtspWriteLock) {}
+            NativeBridge.nativeAirplayDestroy(h)
         }
-        if (h != 0L) NativeBridge.nativeAirplayDestroy(h)
     }
 
     /** fw: sendTeardownWithStreamDescArray——会话收尾通知。 */
@@ -1711,13 +1723,7 @@ class AirPlayLink(
             .AtomicInteger(0)
 
     private val ctrlFlushExecutor: java.util.concurrent.ExecutorService? =
-        if (ctrlFlush.iapFlush) {
-            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                Thread(r, CTRL_FLUSH_THREAD).apply { isDaemon = true }
-            }
-        } else {
-            null
-        }
+        if (ctrlFlush.iapFlush) ControlFlushExecutors.create(CTRL_FLUSH_THREAD) else null
 
     private val ctrlFlushScheduler: CoalescingFlush? =
         ctrlFlushExecutor?.let { ex -> CoalescingFlush(ex, ::onControlFlushError) { flushControlNow() } }
@@ -2076,9 +2082,6 @@ class AirPlayLink(
         const val EOFEXP_SUMMARY_DELAY_MS = 12_000L
 
         const val CTRL_FLUSH_THREAD = "ctrl-flush"
-
-        /** close()：Destroy 前最多等冲洗线程这么久（只在它正卡在写网时才会等满）。 */
-        const val CTRL_FLUSH_CLOSE_WAIT_MS = 300L
 
         // D7 基线三常量（audioCandidates 的兜底档；位图/流类型语义在 Rust
         // audio_semantics 模块——R2 壳层定形）。

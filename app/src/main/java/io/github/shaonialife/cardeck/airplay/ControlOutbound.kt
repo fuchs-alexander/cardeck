@@ -123,6 +123,27 @@ class CoalescingFlush(
     }
 }
 
+/**
+ * 冲洗执行器：单线程、core=0——空闲 keepAlive 后线程自行退出，下个请求再起。
+ * **不随 close() 关闭**：runFlow 每轮 connect 前都调 close()，关执行器会让整条连接
+ * 的即时冲洗失效（execute 被拒，2026-12-02 审查）。也因此无需 shutdown 防线程泄漏。
+ */
+object ControlFlushExecutors {
+    const val DEFAULT_KEEP_ALIVE_MS = 10_000L
+
+    fun create(
+        threadName: String,
+        keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS,
+    ): java.util.concurrent.ThreadPoolExecutor =
+        java.util.concurrent.ThreadPoolExecutor(
+            0,
+            1,
+            keepAliveMs,
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+        ) { r -> Thread(r, threadName).apply { isDaemon = true } }
+}
+
 object CtrlDrainTrace {
     fun format(
         sinceConnectMs: Long?,

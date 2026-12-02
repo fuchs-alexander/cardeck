@@ -569,7 +569,10 @@
   （TransportSender/EventSink）从不取 `rtspWriteLock`，故无环。② `drainRustOutbound`/`requestCarUi`/
   `modesScreen`/teardown 的 `nativeAirplayTakeOutbound` 移进 `rtspWriteLock`（take+write 原子，写网序 == 出队序
   == nonce 序；同 `pumpEventOutbound` 2026-11-04 BAD_DECRYPT 结论——冲洗线程使并发排空变多，必须原子）。
-  `close()`：先 `shutdown` 冲洗执行器，Destroy 句柄前最多等 300ms，免得冲洗线程拿旧句柄 take。
+  **冲洗执行器不随 `close()` 关闭**（审查 2026-12-02 改正：`runFlow` 每轮 connect 前都调 `close()`，
+  初版 `shutdown` 会让整条连接的冲洗被拒、修复整体失效）：单线程 core=0，空闲 10s 线程自退，无泄漏。
+  防 use-after-free：冲洗在 `rtspWriteLock` 内复核句柄（== 泵句柄 == 控制句柄）才 take；`close()` 先清句柄、
+  关 socket，再空过一次 `rtspWriteLock` 后才 Destroy。
   冲洗失败（socket 已断等）记 `CTRLFLUSH: 冲洗失败#n …`（每连接 ≤3 行），不吞；泵路径的写网异常处理不变。
   属性（debug 包，下一轮连接生效；release 恒为默认 = 修复生效）：
   `debug.cardeck.iap_flush` 1（默认）/ 0（**完全旧行为**：无冲洗线程、锁外 take，作 A/B 与应急回退）；

@@ -216,4 +216,40 @@ class ControlOutboundTest {
         r.request() // Flag wurde zurückgesetzt → erneuter Versuch, kein Hängen
         assertEquals(4, errors.size)
     }
+
+    // 审查 2026-12-02：runFlow 每轮 connect 前都 close()——冲洗执行器不得因 close 关闭
+    // （否则修复整轮失效：execute 被拒）；空闲后线程自行退出（每连接无线程泄漏）。
+    @Test
+    fun flushExecutorReleasesIdleThreadAndStaysUsable() {
+        val ex = ControlFlushExecutors.create("t-flush", keepAliveMs = 50)
+        val first = CountDownLatch(1)
+        ex.execute { first.countDown() }
+        assertTrue(first.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val deadline = System.currentTimeMillis() + 3_000
+        while (ex.poolSize > 0 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(0, ex.poolSize)
+        assertFalse(ex.isShutdown)
+        val second = CountDownLatch(1)
+        ex.execute { second.countDown() }
+        assertTrue(second.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun flushExecutorRunsTasksSequentiallyOnNamedDaemonThread() {
+        val ex = ControlFlushExecutors.create("t-flush2", keepAliveMs = 1_000)
+        val names = java.util.Collections.synchronizedList(ArrayList<String>())
+        val daemon = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+        val done = CountDownLatch(2)
+        repeat(2) {
+            ex.execute {
+                names += Thread.currentThread().name
+                daemon += Thread.currentThread().isDaemon
+                done.countDown()
+            }
+        }
+        assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf("t-flush2", "t-flush2"), names.toList())
+        assertEquals(listOf(true, true), daemon.toList())
+        assertEquals(1, ex.maximumPoolSize)
+    }
 }
