@@ -1,7 +1,7 @@
 # 平台 / Android / 工具链
 
 > 2026-11-18 从宿主 `AGENTS.md` 拆出（原 1397 行 / 136KB）。
-> 共 10 条，136 行。
+> 共 11 条。
 >
 > Shizuku、Shell、线程与 ANR、权限与通知、日志导出、安装与远程调试。
 
@@ -167,3 +167,13 @@
   时先卸官方再装新的，服务不掉线无缝接管。同理 ShizukuGate.installed 的权限定义发现
   在此形态下返回 null（定义方已卸载），引导会落到「未安装」——但 binder-first 的
   state() 不受影响（先探 binder）。
+
+- **`main_debug.log` 轮转为 `.1`，不再删除**（2026-12-02）：此前 `DebugFileLog` 超
+  2MB 直接删文件并重写「进程启动」标记——一次行车的诊断行（EOFEXP）因此丢失，假标记
+  还像进程重启。现在超 `MAX_BYTES`（2MB）时整份改名为 `files/main_debug.log.1`
+  （覆盖旧 .1），新文件首行是 `===== 日志轮转（续 main_debug.log.1）=====`；
+  `SESSION_MARKER` 只由 `markSessionStart`（真实进程启动）写。总占用 ≤ 约 4MB。
+  「导出日志」读 `.1` + 当前文件拼接后再按最后一条启动标记切分（本次启动跨轮转也完整）；
+  远程桥 `readTail` 仍只读当前文件。debug 包取证时两份都要拉：
+  `run-as <包> cat files/main_debug.log.1`。`native_debug.log` 由 Rust 自行轮转
+  （上限 10MB、保留尾部约 5MB，见 `LogExporter.appendNativeLog`），不在本改动范围。

@@ -38,11 +38,26 @@ object DebugFileLog {
     val lastSeq: Long get() = sequence.get()
 
     /**
-     * 「本次进程启动」标记行。日志文件跨进程保留（最多 2MB），用户反馈问题时
-     * 历史轮次的日志会把真正有用的部分淹没——导出默认只取最后一条标记之后的内容。
-     * 标记本身写进文件而不是只记内存偏移：文件可能被 2MB 截断，偏移会失效。
+     * 「本次进程启动」标记行。日志文件跨进程保留（当前文件 + 一份轮转，见 [ROTATION_MARKER]），
+     * 用户反馈问题时历史轮次的日志会把真正有用的部分淹没——导出默认只取最后一条标记之后的内容。
+     * 标记本身写进文件而不是只记内存偏移：文件会轮转，偏移会失效。
+     * **只在真正的进程启动时写**（[markSessionStart]），轮转不写它。
      */
     const val SESSION_MARKER = "===== CarDeck 进程启动（本次日志起点）====="
+
+    /**
+     * 轮转标记：当前文件超过 [MAX_BYTES] 时整份改名为 [ROTATED_FILE_NAME]（覆盖旧 .1），
+     * 新文件以此行开头。2026-12-02 前超限是**直接删除**并重写 [SESSION_MARKER]——
+     * 一次行车的诊断行（EOFEXP）因此丢失，且假标记看起来像进程重启。
+     * 总占用 ≤ 约 2 × [MAX_BYTES]。
+     */
+    const val ROTATION_MARKER = "===== 日志轮转（续 main_debug.log.1）====="
+
+    const val FILE_NAME = "main_debug.log"
+    const val ROTATED_FILE_NAME = "main_debug.log.1"
+
+    /** 单个文件的轮转阈值（字节）。 */
+    const val MAX_BYTES = 2_000_000L
 
     /**
      * 写入本次启动标记。由 [io.github.shaonialife.cardeck.SenderApp.onCreate] 调用一次；
@@ -53,15 +68,30 @@ object DebugFileLog {
     }
 
     /**
-     * 读取日志正文。[currentSessionOnly] = true 时只返回最后一条 [SESSION_MARKER]
+     * 读取日志正文：[ROTATED_FILE_NAME]（若有）+ 当前文件，按时间顺序拼接——
+     * 本次启动若跨过一次轮转，前半段在 .1 里，也要导出。
+     * [currentSessionOnly] = true 时只返回最后一条 [SESSION_MARKER]
      * 之后的内容（无标记时返回全文——首次安装/旧版本文件都属这种情形）。
      */
     fun read(
         context: Context,
         currentSessionOnly: Boolean,
+    ): String? = readFrom(context.filesDir, currentSessionOnly)
+
+    /** [read] 的目录版（单测直接用临时目录）。两份文件都不存在 → null。 */
+    internal fun readFrom(
+        dir: File,
+        currentSessionOnly: Boolean,
     ): String? =
         runCatching {
-            val text = File(context.filesDir, "main_debug.log").readText(Charsets.UTF_8)
+            val rotated = File(dir, ROTATED_FILE_NAME)
+            val current = File(dir, FILE_NAME)
+            if (!rotated.isFile && !current.isFile) return null
+            val text =
+                buildString {
+                    if (rotated.isFile) append(rotated.readText(Charsets.UTF_8))
+                    if (current.isFile) append(current.readText(Charsets.UTF_8))
+                }
             if (currentSessionOnly) currentSessionSlice(text) else text
         }.getOrNull()
 
@@ -74,7 +104,7 @@ object DebugFileLog {
         maxBytes: Int,
     ): ByteArray? =
         runCatching {
-            val file = File(context.filesDir, "main_debug.log")
+            val file = File(context.filesDir, FILE_NAME)
             if (!file.isFile) return null
             val len = file.length()
             val start = if (len <= maxBytes) 0L else len - maxBytes
@@ -106,38 +136,57 @@ object DebugFileLog {
         atMs: Long,
     ) {
         try {
-            synchronized(lock) {
-                val file = File(context.filesDir, "main_debug.log")
-                // 超限直接删会连「本次启动」标记一起丢（导出就退化为全量历史）。
-                // 删后立即重写一条标记，保证截断后的新文件仍能按会话切分。
-                if (file.length() > 2_000_000) {
-                    file.delete()
-                    FileWriter(
-                        file,
-                        true,
-                    ).use {
-                        it
-                            .append('[')
-                            .append(timestamp.format(Date(atMs)))
-                            .append("] ")
-                            .append(SESSION_MARKER)
-                            .append('\n')
-                    }
-                }
-                FileWriter(file, true).use { writer ->
-                    writer
-                        .append('[')
-                        .append(timestamp.format(Date(atMs)))
-                        .append("] ")
-                        .append(message)
-                        .append('\n')
-                }
-            }
+            appendTo(context.filesDir, message, atMs, MAX_BYTES)
             tap?.let { listener ->
                 val line = "[" + timestamp.format(Date(atMs)) + "] " + message
                 runCatching { listener(sequence.incrementAndGet(), line) }
             }
         } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * 写入一行到 [dir]/[FILE_NAME]，写前超过 [limitBytes] 先轮转（单测直接调用）。
+     * 全程持 [lock]：多线程并发写不会交叉，也不会重复轮转。
+     */
+    internal fun appendTo(
+        dir: File,
+        message: String,
+        atMs: Long,
+        limitBytes: Long,
+    ) {
+        synchronized(lock) {
+            val file = File(dir, FILE_NAME)
+            if (file.length() > limitBytes) {
+                rotate(file, File(dir, ROTATED_FILE_NAME))
+                writeLine(file, ROTATION_MARKER, atMs)
+            }
+            writeLine(file, message, atMs)
+        }
+    }
+
+    /** 当前文件改名为 .1（覆盖旧 .1）；改名失败时退回旧行为（删除），保证总量有界。 */
+    private fun rotate(
+        file: File,
+        rotated: File,
+    ) {
+        if (file.renameTo(rotated)) return
+        rotated.delete()
+        if (!file.renameTo(rotated)) file.delete()
+    }
+
+    private fun writeLine(
+        file: File,
+        message: String,
+        atMs: Long,
+    ) {
+        FileWriter(file, true).use { writer ->
+            writer
+                .append('[')
+                .append(timestamp.format(Date(atMs)))
+                .append("] ")
+                .append(message)
+                .append('\n')
         }
     }
 }
