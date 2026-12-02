@@ -506,3 +506,13 @@
   调用方（BT-C 连前、App 内配对后、音频路由自修复）。每次 HFP/SCO 状态变化记
   `CALL hfp=… sco=… route=… device=… keep_hfp=…`（`bt/CallStateLogger`）。用途：测试车机通话；
   注意奥迪 MIB3 在 HFP 在线时不开放 CarPlay 窗口（BMW 未验证）。
+- **事件通道 Rust JSON 空值 → event-reader 死亡**（2026-12-02，BMW G11）：语音键触发车机 changeModes
+  （speechActive=true）时，预编译 Rust 把缺失的 `speechMode` 序列化成空值（`"speechMode":}`），
+  org.json 抛 JSONException。进程有全局吞异常处理器（`SenderApp`）不死，但 **event-reader 线程死掉**：
+  此后无方向盘媒体键/requestSiri，视频/RTSP 照跑，表现为「按键失灵」（30.11. 同因则整进程崩）。
+  修复：`airplay/RustEventJson`——先原样解析（合法 JSON 零变化），失败才把字符串外的 `:}`/`:]`/`:,`
+  与数组空元素补 `null` 再解析（记 `EVENT: 事件 JSON 含空值——已补 null…`）；仍坏或单条处理抛异常
+  记 `EVENT: 事件解析失败——已跳过（…）` 并继续。**IOException 必须上抛**（"error" 事件/EOF 走拆链）。
+  兜底：读取线程若仍因非 IO 异常退出，记 `EVENT: 读取线程意外退出——…` 并关闭事件 socket，交接收端
+  拆会话 → 推流终止 → `onEnded` → 保留态/自动重连，绝不留「有画面无输入」的半残会话。
+  配对/连接序/会话泵的 Rust JSON 解析同改走 `RustEventJson.parseObject`。
