@@ -1176,7 +1176,12 @@ class AirPlayLink(
         val outboundHandle = controlSessionHandle
         runCatching {
             controlDrainer.drain(ctrlFlush.iapFlush, {
-                NativeBridge.nativeAirplayTakeOutbound(outboundHandle)?.also { taken = it }
+                // Handle unter dem Lock erneut prüfen (wie vor dem Merge): nach close() kein take auf ein zerstörtes Handle
+                if (outboundHandle == controlSessionHandle) {
+                    NativeBridge.nativeAirplayTakeOutbound(outboundHandle)?.also { taken = it }
+                } else {
+                    null
+                }
             }) { out ->
                 socket?.getOutputStream()?.apply {
                     if (outboundHandle == audioSetupExperimentHandle) audioSetupExperiment?.accept(out)
