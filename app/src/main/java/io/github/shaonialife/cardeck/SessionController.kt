@@ -3155,7 +3155,8 @@ object SessionController {
                         appendLog("HID: 旋钮旋转映射=${HidNavigation.rotateMode}")
                         val assistantSessionActive = steeringAssistantSessionGuard()
                         val steeringAssistant =
-                            io.github.shaonialife.cardeck.input.SteeringAssistantDispatcher(
+                            io.github.shaonialife.cardeck.input.SteeringAssistantCarFlow.create(
+                                context = context,
                                 enabled = {
                                     io.github.shaonialife.cardeck.input.SteeringAssistantPrefs
                                         .enabled(context)
@@ -3166,9 +3167,7 @@ object SessionController {
                                         !client.cancelled &&
                                         !connectCancelled
                                 },
-                                now = { android.os.SystemClock.uptimeMillis() },
                                 enqueue = { task -> Bg.run("steering-assistant") { task() } },
-                                execute = { command -> Shell.exec(command, 3_000L).ok },
                                 log = ::appendLog,
                             )
                         client.connectEventChannel(eventsWrite, eventsRead, setup) { command ->

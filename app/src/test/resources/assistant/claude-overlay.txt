@@ -1,0 +1,13 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+  * Task{6a02b1b #348 type=standard A=10189:com.anthropic.claude.assist U=0 visible=true visibleRequested=true mode=fullscreen translucent=true sz=1}
+    fullscreenRequestAllowMode=NONE
+    isSleeping=false
+    topResumedActivity=ActivityRecord{29192490 u0 com.anthropic.claude/.mainactivity.AppOnlyAssistantOverlay t348}
+    * Hist  #0: ActivityRecord{29192490 u0 com.anthropic.claude/.mainactivity.AppOnlyAssistantOverlay t348}
+      packageName=com.anthropic.claude processName=com.anthropic.claude
+      rootOfTask=true task=Task{6a02b1b #348 type=standard A=10189:com.anthropic.claude.assist}
+      taskAffinity=10189:com.anthropic.claude.assist
+      mActivityComponent=com.anthropic.claude/.mainactivity.AssistantOverlayActivity
+      state=RESUMED finishing=false
+Display #95 (activities from top to bottom):
