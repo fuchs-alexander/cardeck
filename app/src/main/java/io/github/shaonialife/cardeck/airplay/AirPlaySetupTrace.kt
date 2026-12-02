@@ -5,12 +5,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 
-/** Debug observer for the first RTSP message in one direction. Feed chunks in wire order. */
+/** Debug observer; with onMessage, continuously deliver messages without raw logging. Feed in wire order. */
 internal class AirPlaySetupTrace(
     private val label: String,
     private val encrypted: Boolean,
     private val open: (nonce: ByteArray, aad: ByteArray, sealed: ByteArray) -> ByteArray?,
     private val log: (String) -> Unit,
+    private val onMessage: ((List<String>, ByteArray) -> Unit)? = null,
 ) {
     private var stopped = false
     val finished: Boolean get() = stopped
@@ -88,29 +89,41 @@ internal class AirPlaySetupTrace(
         size: Int,
     ) {
         var offset = 0
-        headerBytes?.let { header ->
-            while (offset < size) {
-                require(header.size() < MAX_HEADER_BYTES)
-                val byte = bytes[offset++].toInt() and 0xff
-                header.write(byte)
-                headerTail = (headerTail shl 8) or byte
-                if (headerTail == HEADER_END) {
-                    val raw = header.toByteArray()
-                    headers = String(raw, 0, raw.size - 4, Charsets.ISO_8859_1).split("\r\n")
-                    body = ByteArray(contentLength())
-                    headerBytes = null
-                    break
+        while (offset < size && !finished) {
+            headerBytes?.let { header ->
+                while (offset < size) {
+                    require(header.size() < MAX_HEADER_BYTES)
+                    val byte = bytes[offset++].toInt() and 0xff
+                    header.write(byte)
+                    headerTail = (headerTail shl 8) or byte
+                    if (headerTail == HEADER_END) {
+                        val raw = header.toByteArray()
+                        headers = String(raw, 0, raw.size - 4, Charsets.ISO_8859_1).split("\r\n")
+                        body = ByteArray(contentLength())
+                        headerBytes = null
+                        break
+                    }
                 }
             }
-        }
-        val payload = body ?: return
-        val count = minOf(payload.size - bodySize, size - offset)
-        bytes.copyInto(payload, bodySize, offset, offset + count)
-        bodySize += count
-        if (bodySize == payload.size) {
-            val messageHeaders = headers
-            stop()
-            logMessage(messageHeaders, payload)
+            val payload = body ?: return
+            val count = minOf(payload.size - bodySize, size - offset)
+            bytes.copyInto(payload, bodySize, offset, offset + count)
+            offset += count
+            bodySize += count
+            if (bodySize == payload.size) {
+                val messageHeaders = headers
+                if (onMessage == null) {
+                    stop()
+                    logMessage(messageHeaders, payload)
+                } else {
+                    headerBytes = ByteArrayOutputStream()
+                    headerTail = 0
+                    headers = emptyList()
+                    body = null
+                    bodySize = 0
+                    onMessage.invoke(messageHeaders, payload)
+                }
+            }
         }
     }
 

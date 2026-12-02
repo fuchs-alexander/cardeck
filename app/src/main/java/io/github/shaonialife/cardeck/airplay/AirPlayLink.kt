@@ -155,6 +155,12 @@ class AirPlayLink(
     private var controlSessionHandle: Long = 0L
     private var setupTraceReadKey: ByteArray? = null
 
+    @Volatile
+    private var audioSetupExperiment: AudioSetupWire.Session? = null
+
+    @Volatile
+    private var audioSetupExperimentHandle = 0L
+
     /** Rust info 事件全量（runSetup 的 displays/HID/features 源）。 */
     private var rustInfoEvent: org.json.JSONObject? = null
         private set
@@ -722,6 +728,7 @@ class AirPlayLink(
     ) {
         val bytes =
             controlDrainer.drain(ctrlFlush.iapFlush, { NativeBridge.nativeAirplayTakeOutbound(handle) }) { b ->
+                if (handle == audioSetupExperimentHandle) audioSetupExperiment?.accept(b)
                 output.write(b)
                 output.flush()
             } ?: return
@@ -763,6 +770,7 @@ class AirPlayLink(
                     null
                 }
             }) { b ->
+                if (h == audioSetupExperimentHandle) audioSetupExperiment?.accept(b)
                 out.write(b)
                 out.flush()
             } ?: return
@@ -950,6 +958,8 @@ class AirPlayLink(
         val h = controlSessionHandle
         controlSessionHandle = 0L
         setupTraceReadKey = null
+        audioSetupExperiment = null
+        audioSetupExperimentHandle = 0L
         if (sessionPumpHandle == h) sessionPumpHandle = 0L
         // 句柄销毁前过一次 rtspWriteLock：进行中的冲洗 take/写网收尾（socket 已关，写网
         // 立即失败不会久等）；之后的冲洗在锁内复核句柄已清，不再 take（防 use-after-free）
@@ -967,6 +977,7 @@ class AirPlayLink(
             NativeBridge.nativeAirplayTeardown(h)
             controlDrainer.drain(ctrlFlush.iapFlush, { NativeBridge.nativeAirplayTakeOutbound(h) }) { bytes ->
                 val out = socket?.getOutputStream() ?: return@drain
+                if (h == audioSetupExperimentHandle) audioSetupExperiment?.accept(bytes)
                 out.write(bytes)
                 out.flush()
             }
@@ -1162,11 +1173,13 @@ class AirPlayLink(
         label: String,
     ): ByteArray? {
         var taken: ByteArray? = null
+        val outboundHandle = controlSessionHandle
         runCatching {
             controlDrainer.drain(ctrlFlush.iapFlush, {
-                NativeBridge.nativeAirplayTakeOutbound(controlSessionHandle)?.also { taken = it }
+                NativeBridge.nativeAirplayTakeOutbound(outboundHandle)?.also { taken = it }
             }) { out ->
                 socket?.getOutputStream()?.apply {
+                    if (outboundHandle == audioSetupExperimentHandle) audioSetupExperiment?.accept(out)
                     write(out)
                     flush()
                 }
@@ -1401,10 +1414,23 @@ class AirPlayLink(
         setupTraceReadKey = null
         val requestTrace = createSetupTrace("Session SETUP request", lastKeys?.phoneWriteKey)
         val responseTrace = createSetupTrace("Session SETUP response", traceReadKey)
+        // Observe actual Rust output from encryption counter zero; never log whole Session SETUP bodies.
+        // The passive copy is decrypted, not re-encoded from the proposed JSON plan.
+        val audioTraceKey = lastKeys?.phoneWriteKey
+        audioSetupExperiment =
+            AudioSetupWire.start(
+                BuildConfig.DEBUG,
+                AudioSetupLatency::readProperty,
+                audioTraceKey != null,
+                { nonce, aad, sealed -> audioTraceKey?.let { NativeBridge.nativeAirplayChachaOpen(it, nonce, aad, sealed) } },
+                log,
+            )
+        audioSetupExperimentHandle = handle
 
         fun drain() {
             NativeBridge.nativeAirplayTakeOutbound(handle)?.let { bytes ->
                 synchronized(rtspWriteLock) {
+                    if (handle == audioSetupExperimentHandle) audioSetupExperiment?.accept(bytes)
                     output.write(bytes)
                     output.flush()
                 }
@@ -2233,37 +2259,45 @@ class AirPlayLink(
         // 主连接 plan 轮询中途到站的动态音频 plan 不再清掉主 plan 的在途
         // 事件，改为排队等前一个 plan 收尾；无锁环：两调用方无反向锁）
         controlEventQueue.clear()
-        NativeBridge.nativeAirplaySetupPlan(h, planJson.toByteArray(), 1)
-        drainRustOutbound(h, sock.getOutputStream(), "plan")
-        NativeBridge.nativeAirplayMarkPlanModes(h)
-        drainRustOutbound(h, sock.getOutputStream(), "plan")
-        val deadline = System.currentTimeMillis() + timeoutMs
-        val streams = HashMap<Int, org.json.JSONObject>()
-        while (System.currentTimeMillis() < deadline) {
-            val ev = controlEventQueue.poll(deadline - System.currentTimeMillis(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
-            when (ev.optString("type")) {
-                "streamSetup" -> {
-                    val t = ev.optInt("streamType")
-                    log("AIRPLAY: SetupPlan stream[$t]=$ev")
-                    if (t != 0) streams[t] = ev
-                    if (t == 130) {
-                        // 真车序：隧道应答即建数据面（TCP 连入 + 泵；屏流
-                        // SETUP 前——车机对无隧道的媒体流可能拒绝，G3）
-                        startTunnelDataPlane(ev)
+        // Session snapshot: a late property change cannot start tracing at an unknown cipher counter.
+        val experiment = audioSetupExperiment.takeIf { h == audioSetupExperimentHandle }
+        val prepared = experiment?.prepare(planJson) ?: AudioSetupLatency.Prepared(planJson)
+        if (experiment != null) log("AUDIOSETUPEXP PLAN ${prepared.diagnostic}")
+        try {
+            NativeBridge.nativeAirplaySetupPlan(h, prepared.plan.toByteArray(), 1)
+            drainRustOutbound(h, sock.getOutputStream(), "plan")
+            NativeBridge.nativeAirplayMarkPlanModes(h)
+            drainRustOutbound(h, sock.getOutputStream(), "plan")
+            val deadline = System.currentTimeMillis() + timeoutMs
+            val streams = HashMap<Int, org.json.JSONObject>()
+            while (System.currentTimeMillis() < deadline) {
+                val ev = controlEventQueue.poll(deadline - System.currentTimeMillis(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+                when (ev.optString("type")) {
+                    "streamSetup" -> {
+                        val t = ev.optInt("streamType")
+                        log("AIRPLAY: SetupPlan stream[$t]=$ev")
+                        if (t != 0) streams[t] = ev
+                        if (t == 130) {
+                            // 真车序：隧道应答即建数据面（TCP 连入 + 泵；屏流
+                            // SETUP 前——车机对无隧道的媒体流可能拒绝，G3）
+                            startTunnelDataPlane(ev)
+                        }
                     }
-                }
-                "recorded" -> {
-                    log("AIRPLAY: ✓ SetupPlan 完成（流+RECORD）")
-                    eofRound?.let { round ->
-                        round.markRecord()
-                        log("EOFEXP: RECORD 应答 ${EofRound.fmtSecs(round.sinceConnectMs())}")
+                    "recorded" -> {
+                        log("AIRPLAY: ✓ SetupPlan 完成（流+RECORD）")
+                        eofRound?.let { round ->
+                            round.markRecord()
+                            log("EOFEXP: RECORD 应答 ${EofRound.fmtSecs(round.sinceConnectMs())}")
+                        }
+                        return PlanResult(streams, true)
                     }
-                    return PlanResult(streams, true)
                 }
             }
+            log("AIRPLAY: SetupPlan 超时/失败")
+            return null
+        } finally {
+            experiment?.finish(prepared)
         }
-        log("AIRPLAY: SetupPlan 超时/失败")
-        return null
     }
 
     /** 由 SetupPlan 的 streamSetup 事件构造屏流信息（不重复发 SETUP）。 */
