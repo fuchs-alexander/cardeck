@@ -24,6 +24,28 @@
 由 `SessionController.dispatchMediaKey` → `AudioManager.dispatchMediaKeyEvent` 全局分发
 （焦点在哪都生效，车机界面停在导航也能切歌）。
 
+### 2.1 无描述符 1 字节位图（宝马 G11 NBT EVO，2026-12-02 实车）
+
+该车机 `/info` 回 `hidDevices=[]`，事件通道 `hidSendReport` 的方向盘切歌报文**没有描述符**
+（uuid 每会话变化）、恰 1 字节、**不发 00 释放帧**。Rust 兜底给
+`{"kind":"media","usages":[1]}`——这是位值不是 Usage ID，旧版因此只记「未知(0x01)」。
+
+`input/NoDescriptorMediaKeys`（车型实测映射，**仅限「该 uuid 无描述符 + 报文 1 字节」**）：
+
+| 字节 | 动作 |
+|---|---|
+| `01` | `KEYCODE_MEDIA_NEXT`（用户实车确认） |
+| `02` | `KEYCODE_MEDIA_PREVIOUS`（用户实车确认） |
+| `00` | 释放帧，忽略（该车机实测不发） |
+| 其它（含 `03`） | 不猜：记「未知（无描述符位图 0x..）」，再交原 usages 路径（直发 0xB5 等 Usage ID 的设备照旧映射，其余仍「无对应 Android 键，忽略」） |
+
+每个报文立刻发一次 DOWN+UP（`dispatchMediaKey`），无挂键；同 uuid 同报文 40 ms 内重复
+才去重（实测按键间隔 ≥ 0.9 s，无重复帧）。有描述符的设备、多字节报文、0xB0–0xB9 映射不变。
+播放/暂停的字节**未测**——实车开 HID 原始日志按一次后补表。
+
+日志：`EVENT: 车机媒体键 下一首（无描述符位图 0x01，uuid=…）→ keyCode=87`
+（上一首 keyCode=88）。
+
 ## 3. 旋钮/四向（本次新增）
 
 `input/HidNavigation` 判定导航设备：描述符有 Generic Desktop 页 0x01 且含
