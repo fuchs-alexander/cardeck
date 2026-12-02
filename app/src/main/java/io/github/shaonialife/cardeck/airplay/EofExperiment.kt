@@ -224,6 +224,8 @@ class EofRound(
     val mode: MediaDeferMode,
     /** 实验 B 模式码（`answer=` 字段）。 */
     val answerMode: Int = 0,
+    /** 控制通道冲洗字段（`poll=…ms flush=… drains=[…]`；null = 不打）。 */
+    private val ctrl: (() -> String)? = null,
     private val now: () -> Long,
 ) {
     private val answers = ArrayList<String>()
@@ -307,8 +309,9 @@ class EofRound(
             } else {
                 synchronized(answers) { "$answerMode:[" + answers.joinToString(",") + "]" }
             }
+        val ctrlPart = ctrl?.let { " " + it() } ?: ""
         return "EOFEXP: mode=${mode.code} wave=$plan plan=$plan record=${fmt(recordSecs())} " +
-            "enc=${fmt(encSecs())} audio=${fmt(rel(audioAt))} eof=${fmt(rel(eofAt))} answer=$answer iap_rx=[$list]"
+            "enc=${fmt(encSecs())} audio=${fmt(rel(audioAt))} eof=${fmt(rel(eofAt))} answer=$answer$ctrlPart iap_rx=[$list]"
     }
 
     companion object {
