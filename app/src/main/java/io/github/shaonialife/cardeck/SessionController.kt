@@ -30,6 +30,7 @@ import io.github.shaonialife.cardeck.input.ConsumerKeys
 import io.github.shaonialife.cardeck.input.Contact
 import io.github.shaonialife.cardeck.input.HidNavigation
 import io.github.shaonialife.cardeck.input.KnobRotateMode
+import io.github.shaonialife.cardeck.input.NoDescriptorMediaKeys
 import io.github.shaonialife.cardeck.input.TouchRouter
 import io.github.shaonialife.cardeck.launcher.VirtualLauncher
 import io.github.shaonialife.cardeck.launcher.settings.AppOrientationCompat
@@ -3181,6 +3182,12 @@ object SessionController {
                                         }
 
                                         "media" -> {
+                                            // 无描述符 1 字节位图（宝马 NBT EVO：/info hidDevices=[]）：
+                                            // Rust 给的 usages 是位值不是 Usage ID → 车型实测固定映射；
+                                            // 有描述符或多字节报文仍走下方原路径。
+                                            if (handleNoDescriptorMediaKey(uuid, descriptor, report)) {
+                                                return@connectEventChannel
+                                            }
                                             val usages = obj.getJSONArray("usages")
                                             for (i in 0 until usages.length()) {
                                                 val usage = usages.getInt(i)
@@ -3701,4 +3708,54 @@ object SessionController {
 
     @Volatile
     private var touchSummaryAt = 0L
+
+    /** 无描述符媒体键的同报文去重（事件通道回调单线程）。 */
+    private val noDescriptorMediaDebouncer = NoDescriptorMediaKeys.Debouncer()
+
+    /**
+     * 无描述符 1 字节位图媒体键（见 [NoDescriptorMediaKeys]）。
+     * @return true = 已处理（含忽略），调用方不再走 usages 路径；false = 走原路径。
+     */
+    private fun handleNoDescriptorMediaKey(
+        uuid: String?,
+        descriptor: ByteArray?,
+        report: ByteArray,
+    ): Boolean =
+        when (val decision = NoDescriptorMediaKeys.classify(descriptor, report)) {
+            NoDescriptorMediaKeys.Decision.NotApplicable -> {
+                false
+            }
+
+            NoDescriptorMediaKeys.Decision.Release -> {
+                true
+            }
+
+            is NoDescriptorMediaKeys.Decision.Key -> {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (noDescriptorMediaDebouncer.accept(uuid, decision.bits, now)) {
+                    // 无释放帧：dispatchMediaKey 一次发 DOWN+UP，不会挂键
+                    dispatchMediaKey(decision.keyCode)
+                    appendLog(
+                        "EVENT: 车机媒体键 ${decision.name}（无描述符位图 0x${hex2(decision.bits)}，uuid=$uuid）" +
+                            "→ keyCode=${decision.keyCode}",
+                    )
+                } else {
+                    appendLog(
+                        "EVENT: 车机媒体键 重复帧（无描述符位图 0x${hex2(decision.bits)}，uuid=$uuid）——去重忽略",
+                    )
+                }
+                true
+            }
+
+            is NoDescriptorMediaKeys.Decision.Unknown -> {
+                appendLog(
+                    "EVENT: 车机媒体键 未知（无描述符位图 0x${hex2(decision.bits)}，uuid=$uuid）未确认映射" +
+                        "——开 HID 原始日志校准；交原 usages 路径",
+                )
+                // 不吞：万一是直发 Usage ID 的无描述符设备（如 0xB5），原映射照旧生效
+                false
+            }
+        }
+
+    private fun hex2(value: Int): String = "%02x".format(value)
 }
