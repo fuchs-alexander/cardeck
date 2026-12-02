@@ -244,4 +244,49 @@ class AnswerCommExperimentTest {
         )
         assertTrue(EofRound(MediaDeferMode.OFF) { 0L }.summary().contains(" answer=0 iap_rx="))
     }
+
+    // 审查 2026-12-02：runFlow 每轮 connect 前都 close()——执行器不得随 close 关闭，
+    // 否则新会话的应答全被丢弃（「执行器已关，丢弃」）。worker 跨重连复用、空闲线程自退；
+    // 「每会话每 msgId 至多一次」由每会话新建的 responder 保证。
+    @Test
+    fun workerSurvivesIdleAcrossReconnectAndAnswersOncePerSession() {
+        val logs = java.util.Collections.synchronizedList(ArrayList<String>())
+        val worker = AnswerCommWorker(log = { logs += it }, keepAliveMs = 50)
+
+        fun session(
+            sent: MutableList<ByteArray>,
+            latch: java.util.concurrent.CountDownLatch,
+        ) = AnswerCommResponder(
+            mode = AnswerCommMode.CALL_STATE_ONLY,
+            executor = worker.executor,
+            send = { bytes ->
+                sent += bytes
+                latch.countDown()
+                1
+            },
+            log = { logs += it },
+            sinceMs = { null },
+        )
+
+        val sentA = java.util.Collections.synchronizedList(ArrayList<ByteArray>())
+        val latchA = java.util.concurrent.CountDownLatch(1)
+        assertTrue(session(sentA, latchA).onSessionMessage(0x4154))
+        assertTrue(latchA.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+        // close() + 新 connect：worker 不关；等空闲线程自退，模拟两轮之间的停顿
+        val deadline = System.currentTimeMillis() + 3_000
+        while (worker.poolSize() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(0, worker.poolSize())
+
+        val sentB = java.util.Collections.synchronizedList(ArrayList<ByteArray>())
+        val latchB = java.util.concurrent.CountDownLatch(1)
+        val b = session(sentB, latchB)
+        assertTrue(b.onSessionMessage(0x4154))
+        assertFalse(b.onSessionMessage(0x4154))
+        assertTrue(latchB.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        Thread.sleep(50)
+        assertEquals(1, sentA.size)
+        assertEquals(1, sentB.size)
+        assertFalse(logs.any { it.contains("丢弃") })
+    }
 }

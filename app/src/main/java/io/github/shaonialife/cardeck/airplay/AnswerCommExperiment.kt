@@ -203,3 +203,32 @@ class AnswerCommResponder(
         }
     }
 }
+
+/**
+ * 实验 B 应答线程（每个 AirPlayLink 一个，跨重连复用）。**不随 close() 关闭**：runFlow 每轮
+ * connect 前都 close()，关掉会让之后所有会话的应答被丢弃（2026-12-02 审查）。单线程 core=0，
+ * 空闲后线程自退（无泄漏）。会话有效性由 send 侧在链锁内判定（sendControlIfAlive）；
+ * 「每会话每 msgId 至多一次」由每会话新建的 [AnswerCommResponder] 保证。
+ */
+class AnswerCommWorker(
+    private val log: (String) -> Unit,
+    keepAliveMs: Long = ControlFlushExecutors.DEFAULT_KEEP_ALIVE_MS,
+) {
+    private val pool = ControlFlushExecutors.create(THREAD_NAME, keepAliveMs)
+
+    /** 投递口：执行器拒绝（理论上不会——从不 shutdown）只记日志，不抛回 Rust 回调线程。 */
+    val executor: Executor =
+        Executor { task ->
+            try {
+                pool.execute(task)
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                log("ANSWERCOMM: 执行器拒绝，丢弃")
+            }
+        }
+
+    fun poolSize(): Int = pool.poolSize
+
+    companion object {
+        const val THREAD_NAME = "answer-comm"
+    }
+}
