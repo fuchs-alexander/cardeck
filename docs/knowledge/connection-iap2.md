@@ -506,3 +506,28 @@
   调用方（BT-C 连前、App 内配对后、音频路由自修复）。每次 HFP/SCO 状态变化记
   `CALL hfp=… sco=… route=… device=… keep_hfp=…`（`bt/CallStateLogger`）。用途：测试车机通话；
   注意奥迪 MIB3 在 HFP 在线时不开放 CarPlay 窗口（BMW 未验证）。
+- **BMW NBT EVO「~10s EOF」实验：媒体推迟到 plan complete + 隧道 iAP2 逐帧日志**（2026-12-02，仅 debug 包）：
+  背景（30 轮日志）：车机在事件通道连上后 10.03–10.07s 发 EOF（固定看门狗），条件是隧道 iAP2 在此之前
+  没走到 0x5703 之后 160→60→84→16B 链尾的 56–58B 车机消息；WAVE 早于 ~4.2s 必稳、晚于 ~4.8s 必断。
+  假设 A：前几秒编码器/音频/媒体负载拖慢车机节拍。
+  **闸门信号 = 隧道会话 EventSink 镜像的车机 0xAA03**（AuthenticationResponse，链路上 148B）：Rust
+  `FW-FLOW: notification wave` 与 `plan complete` 在同一次 dispatch 里紧随其后（60 轮隧道记录全部同毫秒，
+  BT 链亦然）；Rust 的 PHASE1_DONE(-3) 在全部真车日志里从未到达 Kotlin，不可用（若将来到达也会放行）。
+  属性（`adb shell setprop`，下一轮连接生效——AirPlayLink 构造时读）：
+  `debug.cardeck.defer_media_until_plan` 0=现状（默认，行为不变）/ 1=编码器（含 VideoConfig/首帧/起流
+  modesChanged/电池与 NowPlaying 接线）+ 音频 + 上车续播/保留期续播全部等闸门 / 2=视频立即起，只推迟音频
+  及其续播；`debug.cardeck.defer_media_timeout_ms`（默认 3000，0–9000），**从「本该起媒体」那一刻算**
+  （编码器原本在 t0+~1.3s 起，故默认最迟 ~t0+4.3s——落在 WAVE 判界附近；要完整覆盖晚 WAVE 用 6000）；
+  `debug.cardeck.iap_trace` 默认只记 t0 后 30s / 1=全程 / 0=关。等待在配对线程上阻塞（事件通道/隧道
+  泵/feedback/UDP keepAlive 各有线程，不受影响）；通道关闭或 `close()` 立即放行，放行时会话已退役则不再
+  起媒体。**数据口照旧在 RECORD 前连上**；屏幕流 keepAlive 由编码器 drain 线程发——推迟视频期间**没有**
+  屏幕流 keepAlive/帧（奥迪曾有屏幕 SETUP 后 ~2s 看门狗，BMW 未知：这正是 =1 与 =2 的对照点）。
+  日志：`EOFEXP: 事件通道连上 = t0 …`、`EOFEXP: RECORD 应答 +x.xxxs`、`EOFEXP: plan complete（车机 AA03 …）+x.xxxs`、
+  `EOFEXP: 推迟… / 闸门放行… 原因=aa03|timeout|closed`、`EOFEXP: 事件通道结束 +x.xxxs`，t0+12s 一行汇总
+  `EOFEXP: mode=… wave=… plan=… record=… enc=… audio=… eof=… iap_rx=[msgId:len,…]`（wave=plan，同源 AA03；
+  `eof=-` = 稳定）。逐帧：`IAPTRACE: tx +t 16B [1d00]`（链路帧解析：FF 5A 头 9B，控制会话载荷
+  `40 40 len msgId`；`ack`/`syn`/`marker`/`sN-cont`=分片）与 `IAPTRACE: rx +t aa03 132B`（只有完整会话
+  消息；**纯 ACK 帧与原始入站字节只在 Rust**：native_debug `EVENT-IAP: N B 直喂`）。RTSP 请求/应答在
+  Rust 内收发，**Kotlin 看不到每个 CSeq 的时延**（native_debug `RTSP->`/`RTSP<- cseq=` 对照）。
+  A/B（只在停车时）：`setprop debug.cardeck.defer_media_until_plan 1` → 多次熄火/启动 → `2` → 多次 → `0`
+  （基线）→ 多次；每次 `grep EOFEXP main_debug.log`，比较各模式 `eof=` 比例与 `plan=` 分布。

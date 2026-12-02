@@ -54,6 +54,10 @@ class NativeTunnelIap2Link(
     var onMediaKey: ((Int) -> Unit)? = null
     var onNavKey: ((Int) -> Unit)? = null
     var onControlSessionComplete: (() -> Unit)? = null
+
+    /** 每条入站会话消息（含负 id 编排事件）的诊断钩——EOF 实验用（[EofRound]）。 */
+    @Volatile
+    var onSessionMessage: ((Int, ByteArray) -> Unit)? = null
     val isAlive: Boolean get() = alive()
 
     /** 启动隧道链固件编排（与 BT 链 [Iap2LinkChannel.startFlow] 同一 JNI 面：
@@ -100,6 +104,7 @@ class NativeTunnelIap2Link(
                     msgId: Int,
                     bytes: ByteArray,
                 ) {
+                    onSessionMessage?.let { hook -> runCatching { hook(msgId, bytes) } }
                     when (msgId) {
                         0x6800 -> {
                             // 车机 StartHID 描述符（>8B 的参数），媒体键解析用

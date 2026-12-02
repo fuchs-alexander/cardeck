@@ -12,6 +12,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import io.github.shaonialife.cardeck.airplay.AirPlayLink
+import io.github.shaonialife.cardeck.airplay.EofRound
+import io.github.shaonialife.cardeck.airplay.MediaDeferMode
 import io.github.shaonialife.cardeck.audio.AudioProfile
 import io.github.shaonialife.cardeck.audio.AudioSender
 import io.github.shaonialife.cardeck.audio.AudioTuning
@@ -1287,6 +1289,29 @@ object SessionController {
                 .clearLastEnd(ctx)
             appendLog("AUDIO: 上车续播——恢复上次会话结束时在播的媒体（${last?.packageName ?: "?"}，$how）")
         }
+    }
+
+    /**
+     * EOF 实验闸门（仅 debug 属性 `debug.cardeck.defer_media_until_plan`=1/2 时调用）：在配对线程上
+     * 阻塞等车机 AA03（= Rust plan complete）、通道关闭或超时。返回 false = 等待期间会话已退役/被取消，
+     * 调用方不再起媒体（否则 VideoSender.start 会对已拆的会话重连数据口）。
+     */
+    private fun awaitMediaPlanGate(
+        client: AirPlayLink,
+        what: String,
+    ): Boolean {
+        val settings = client.eofSettings
+        val round = client.eofRound
+        val since = round?.sinceConnectMs()?.let { EofRound.fmtSecs(it) } ?: "?"
+        appendLog("EOFEXP: 推迟$what（mode=${settings.mode.code}）至 plan complete，最多 ${settings.timeoutMs}ms，当前 $since")
+        val result = client.planGate.await(settings.timeoutMs)
+        val at = round?.sinceConnectMs()?.let { EofRound.fmtSecs(it) } ?: "?"
+        appendLog("EOFEXP: 闸门放行$what 原因=${result.reason} 等待=${result.waitedMs}ms 超时=${result.timedOut} 当前 $at")
+        if (client.cancelled || currentClient !== client) {
+            appendLog("EOFEXP: 等待期间会话已退役——不再启动$what")
+            return false
+        }
+        return true
     }
 
     /** 保留态屏刚被复用（本轮是保留期内的重连）——音频起来时据此决定是否续播。 */
@@ -3499,10 +3524,16 @@ object SessionController {
                             // 返回同一毫秒、且 5 次实测全部复现。故顺序改为：
                             //   屏幕 SETUP → 连数据端口 → RECORD → 起编码器（出帧）→ 音频 SETUP
                             // 音频 SETUP 失败只丢声音，视频会话保持。
-                            if (host != null) {
+                            // EOF 实验（debug，defer_media_until_plan=1）：编码器/音频/续播等到车机 AA03
+                            // （= Rust plan complete）或超时；=0 时不进此分支，行为与原来一致
+                            val mediaAllowed =
+                                client.eofSettings.mode != MediaDeferMode.ALL ||
+                                    awaitMediaPlanGate(client, "编码器+音频+媒体动作")
+                            if (host != null && mediaAllowed) {
                                 val videoW = pendingVideoW
                                 val videoH = pendingVideoH
                                 val videoDensity = pendingVideoDensity
+                                if (videoSender != null) client.eofRound?.markEncoder()
                                 videoSender?.start { surface ->
                                     // 唯一模式：隐形屏（双屏启动器：dock + 应用屏）
                                     val source =
@@ -3544,13 +3575,23 @@ object SessionController {
                             // 音频通道（可选）：SETUP → UDP RTP 推流。
                             // 会话激活（RECORD）已由 Rust plan 在**全部流 SETUP 之前**
                             // 完成（固件 one-shot 形态），此处不再补发。
+                            // EOF 实验 =2：视频照常立即起，只有音频（连带上车续播/保留期续播）等闸门
+                            val audioAllowed =
+                                mediaAllowed &&
+                                    (
+                                        client.eofSettings.mode != MediaDeferMode.AUDIO_ONLY ||
+                                            awaitMediaPlanGate(client, "音频+续播")
+                                    )
                             val audioStarted =
-                                if (audioProfile != null && preAudio == null) {
+                                if (!audioAllowed) {
+                                    false
+                                } else if (audioProfile != null && preAudio == null) {
                                     appendLog("AUDIO: SetupPlan 音频流事件缺失——检查 plan 时序")
                                     false
                                 } else {
                                     startAudioChannel(context, client, sessionKey != null, host, preAudio)
                                 }
+                            if (audioStarted) client.eofRound?.markAudio()
                         }
                     } else {
                         // 会话级 SETUP 被拒（典型：接收端按设备过滤回 403——

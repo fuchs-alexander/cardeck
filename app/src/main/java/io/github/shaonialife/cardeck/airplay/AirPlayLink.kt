@@ -868,6 +868,8 @@ class AirPlayLink(
     }
 
     fun close() {
+        // 推迟中的媒体启动不必等到超时（会话已在拆）
+        planGate.signal("closed")
         stopTunnelDataPlane()
         teardownSession()
         timingServer.stop()
@@ -1630,6 +1632,70 @@ class AirPlayLink(
 
     private var sendIapCount = 0
 
+    // ---- BMW「~10s EOF」实验（debug 包；见 EofExperiment.kt 与 docs/knowledge/connection-iap2.md）----
+
+    /** 本连接的实验开关（构造时读一次 debug 属性；release = [EofExpSettings.DISABLED]）。 */
+    val eofSettings: EofExpSettings = EofExpSettings.read()
+
+    /** 当前轮时间线（事件通道连上时新建；null = 未连/实验关闭）。 */
+    @Volatile
+    var eofRound: EofRound? = null
+        private set
+
+    /** 媒体闸门：车机 AA03（= Rust plan complete）/ 通道关闭时打开。每次事件通道连上重建。 */
+    @Volatile
+    var planGate: MediaPlanGate = MediaPlanGate()
+        private set
+
+    private fun beginEofRound() {
+        planGate.signal("superseded") // 旧闸门上若有等待者，放行
+        planGate = MediaPlanGate()
+        if (!eofSettings.active) return
+        val round = EofRound(eofSettings.mode) { android.os.SystemClock.uptimeMillis() }
+        eofRound = round
+        log(
+            "EOFEXP: 事件通道连上 = t0 mode=${eofSettings.mode.code} timeout=${eofSettings.timeoutMs}ms " +
+                "iap_trace=${eofSettings.iapTrace}",
+        )
+        Thread({
+            try {
+                Thread.sleep(EOFEXP_SUMMARY_DELAY_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (eofRound === round) log(round.summary())
+        }, "eofexp-summary").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 隧道会话入站消息镜像（Rust EventSink，event-reader 线程上同步回调）。 */
+    private fun onTunnelSessionMessage(
+        msgId: Int,
+        bytes: ByteArray,
+    ) {
+        val round = eofRound
+        if (round != null) {
+            val since = round.sinceConnectMs()
+            val firstPlan = round.noteRx(msgId, bytes.size)
+            if (eofSettings.iapTrace.shouldLog(since)) {
+                log("IAPTRACE: rx ${EofRound.fmtSecs(since)} ${"%04x".format(msgId)} ${bytes.size}B")
+            }
+            if (firstPlan) log("EOFEXP: plan complete（车机 AA03 → Rust 通知波）${EofRound.fmtSecs(since)}")
+        }
+        // 闸门：AA03 = Rust 同一 dispatch 内发通知波并记 plan complete；-3 = PHASE1_DONE（若 Rust 发）
+        if (msgId == EofRound.AUTH_RESPONSE) planGate.signal("aa03")
+        if (msgId == -3) planGate.signal("phase1_done")
+    }
+
+    private fun traceIapTx(data: ByteArray) {
+        val round = eofRound ?: return
+        val since = round.sinceConnectMs()
+        if (!eofSettings.iapTrace.shouldLog(since)) return
+        log("IAPTRACE: tx ${EofRound.fmtSecs(since)} ${data.size}B [${Iap2FrameParser.describeAll(data)}]")
+    }
+
     /**
      * 手机→车机 iAP2 消息：事件通道 iAPSendMessage 命令。
      * **命令体在 Rust**（fw: setUpAPAccClientEndpointForIdType_block_invoke
@@ -1644,6 +1710,7 @@ class AirPlayLink(
         val sent = true
         pumpEventOutbound()
         sendIapCount++
+        traceIapTx(data)
         if (sendIapCount <= 10) {
             log(
                 "IAPLINK: tx(控制通道) ${data.size}B ok=$sent hex=" +
@@ -1719,6 +1786,7 @@ class AirPlayLink(
                 ).also {
                     it.onMediaKey = { keyCode -> onMediaKey?.invoke(keyCode) }
                     it.onNavKey = { keyCode -> onNavKey?.invoke(keyCode) }
+                    it.onSessionMessage = { msgId, bytes -> onTunnelSessionMessage(msgId, bytes) }
                     armTunnelFlow(it)
                     iapLink = it
                 }
@@ -1867,6 +1935,9 @@ class AirPlayLink(
         /** NTP 纪元偏移（1900→1970，秒）——墙钟锚计算（fw: NTPClockSetEpoch
          *  锚定域；与 timing.rs respond 的 NTP_EPOCH_OFFSET 同值）。 */
         const val NTP_EPOCH_OFFSET_SECS = 2_208_988_800L
+
+        /** `EOFEXP:` 汇总行相对事件通道连上的时刻（EOF 看门狗 ~10.05s 之后）。 */
+        const val EOFEXP_SUMMARY_DELAY_MS = 12_000L
 
         // D7 基线三常量（audioCandidates 的兜底档；位图/流类型语义在 Rust
         // audio_semantics 模块——R2 壳层定形）。
@@ -2053,6 +2124,10 @@ class AirPlayLink(
                 }
                 "recorded" -> {
                     log("AIRPLAY: ✓ SetupPlan 完成（流+RECORD）")
+                    eofRound?.let { round ->
+                        round.markRecord()
+                        log("EOFEXP: RECORD 应答 ${EofRound.fmtSecs(round.sinceConnectMs())}")
+                    }
                     return PlanResult(streams, true)
                 }
             }
@@ -2140,6 +2215,8 @@ class AirPlayLink(
             // 懒触发），早建无行为差（flow_start 仅布防，链路 Connected 前
             // 不出帧）。
             if (created) {
+                // t0 早于建链/读线程：隧道首包与 AA03 镜像都落在本轮时间线里
+                beginEofRound()
                 val link = obtainIapLink()
                 NativeBridge.nativeAirplayEventIapBind(controlSessionHandle, link.handle)
             }
@@ -2209,6 +2286,11 @@ class AirPlayLink(
                     }
                 } catch (error: IOException) {
                     log("EVENT: 读取结束 - ${error.message}")
+                    eofRound?.let { round ->
+                        round.markEof()
+                        log("EOFEXP: 事件通道结束 ${EofRound.fmtSecs(round.sinceConnectMs())}")
+                    }
+                    planGate.signal("closed")
                     // 事件通道断开 = 整条会话将拆：虚拟链路的 MFi 静默计时必须停
                     // （断链≠静默，防止把该车所有挑战档位污染成快速跳过）
                     stopTunnelDataPlane()
