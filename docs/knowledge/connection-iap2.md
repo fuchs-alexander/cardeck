@@ -555,6 +555,9 @@
   （Rust 封 FF 5A、seq/ack、校验、重传；出站仍走 `sendIap` 控制通道 POST，故 IAPTRACE tx 里可见 `[4155]`）。
   发送与 `NativeTunnelIap2Link.close()` 同锁（锁序恒为 Kotlin 锁 → Rust 会话锁；回调线程从不取该锁），
   句柄已 0 / 链已换则不发（`ANSWERCOMM: skip … 会话已关`）。每条隧道会话、每个应答 id 至多一次。
+  **执行器（`AnswerCommWorker`）不随 `close()` 关闭**（审查 2026-12-02 改正：`17a0b4f` 在 close 里 `shutdown`，
+  而 `runFlow` 每轮 connect 前都 close——之后所有应答都被「执行器已关，丢弃」，`answer_comm≠0` 从未真正发送过）。
+  core=0 单线程、空闲 10s 自退、跨重连复用；「每会话一次」由每会话新建的 responder 保证。
   **BT 链（`transport/Iap2LinkChannel`）不挂此钩**——实验只针对 WLAN 隧道（EOF 判据在隧道上）。
   字节：0x4155 = `40 40 00 0B 41 55 00 05 00 02 00`（参数 0x0002 Status=0 = 无通话；与旧实现逐字节一致）；
   0x4158 = 旧常量 `MIB3_COMMUNICATIONS_UPDATE_IDLE`（真车形态派生）的同一参数集合与取值，只把 0x0004 运营商名

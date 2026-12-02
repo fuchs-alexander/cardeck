@@ -927,8 +927,8 @@ class AirPlayLink(
     fun close() {
         // 推迟中的媒体启动不必等到超时（会话已在拆）
         planGate.signal("closed")
-        // 实验 B：排队中的应答在会话已关时自行跳过（句柄 0 / 链已换），不中断进行中的 JNI
-        answerCommExecutor?.shutdown()
+        // 实验 B 应答线程不关（runFlow 每轮 connect 前都 close；排队中的应答在会话已关时
+        // 自行跳过——iapLink 已换 / 链句柄 0，sendControlIfAlive 链锁内判定）
         // 冲洗执行器不关（runFlow 每轮 connect 前都 close；空闲线程自行退出）
         stopTunnelDataPlane()
         teardownSession()
@@ -1785,32 +1785,18 @@ class AirPlayLink(
         if (msgId == -3) planGate.signal("phase1_done")
     }
 
-    /** 实验 B 单线程执行器（answer_comm≠0 时才建；close 时关）。 */
-    private val answerCommExecutor: java.util.concurrent.ExecutorService? =
-        if (eofSettings.answerComm.enabled) {
-            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                Thread(r, "answer-comm").apply { isDaemon = true }
-            }
-        } else {
-            null
-        }
+    /** 实验 B 应答线程（answer_comm≠0 时才建；跨重连复用，不随 close 关）。 */
+    private val answerCommWorker: AnswerCommWorker? =
+        if (eofSettings.answerComm.enabled) AnswerCommWorker(log = { line -> log(line) }) else null
 
     /** 为一条隧道会话建应答器（每会话一个 = 每会话每 msgId 至多一次）；answer_comm=0 → null。 */
     private fun newAnswerCommResponder(link: NativeTunnelIap2Link): AnswerCommResponder? {
-        val executor = answerCommExecutor ?: return null
+        val worker = answerCommWorker ?: return null
         val mode = eofSettings.answerComm
         log("ANSWERCOMM: 启用 mode=${mode.code}（4155=${mode.answersCallState} 4158=${mode.answersCommunications}）")
-        val safeExecutor =
-            java.util.concurrent.Executor { task ->
-                try {
-                    executor.execute(task)
-                } catch (_: java.util.concurrent.RejectedExecutionException) {
-                    log("ANSWERCOMM: 执行器已关，丢弃")
-                }
-            }
         return AnswerCommResponder(
             mode = mode,
-            executor = safeExecutor,
+            executor = worker.executor,
             send = { bytes -> if (iapLink === link) link.sendControlIfAlive(bytes) else null },
             log = { line -> log(line) },
             sinceMs = { eofRound?.sinceConnectMs() },
