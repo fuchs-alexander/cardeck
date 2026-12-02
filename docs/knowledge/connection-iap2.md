@@ -506,3 +506,15 @@
   调用方（BT-C 连前、App 内配对后、音频路由自修复）。每次 HFP/SCO 状态变化记
   `CALL hfp=… sco=… route=… device=… keep_hfp=…`（`bt/CallStateLogger`）。用途：测试车机通话；
   注意奥迪 MIB3 在 HFP 在线时不开放 CarPlay 窗口（BMW 未验证）。
+- **下车宽限期不抢保留态的收尾**（2026-12-02，BMW G11 8T 日志 `main_debug.log:8835,10268,11329`）：
+  HU 在推流前 ~1s 断 ACL（无线 CarPlay 常态）→ 若此时已 `onCarPlayEstablished` 则起 10s 宽限期；
+  HU 看门狗 ~10s 后 EOF → 进保留态；宽限期随即到点（推流已停、车机未重连）把会话+服务整个收掉，
+  下一轮须重新入网（~7.5s 而非 ~4s）。现 `AutoStopPolicy.decide/afterGrace` 多一个 `retentionActive`
+  （`SessionController.isDisplayRetentionActive()`）：保留态 → `IGNORE_RETENTION`，ACL 断开与宽限期
+  到点都只记日志，收尾归保留期（3 窗，`保留期结束且已开「上车自动连接」——收起会话与保活服务`）。
+  判定顺序：无会话 → 收空服务；推流中 → 忽略；保留态 → 忽略；本轮已建立 → 宽限期；否则（#38）忽略。
+  竞态：VideoSender.stop 置 running=false 到 onEnded 进保留态有几十毫秒空窗，且 EOF 与宽限期几乎同时
+  到点——首次判定「收摊」后再等 `STOP_SETTLE_MS`（2s）复核一次才 disconnect。代价：真下车且保留开时
+  服务多活到保留期结束（≤3 分钟 BT-C 重试）；保留开关关/未建屏时行为不变。日志：
+  `SVC: 收到「下车自动结束」——会话处于保留态，交由保留期处理，忽略` /
+  `SVC: 宽限期到——会话处于保留态，交由保留期处理，忽略`。
