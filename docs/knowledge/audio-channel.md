@@ -262,3 +262,20 @@
   −14 dB, iPhone-Ansagepegel oder BMW-FM-Absenkung. PlaybackCapture unverändert und dadurch nicht
   als NAV-fähig validiert; Legacy-Navigation ungetestet. Lip-Sync-Priorität bleibt YouTube/Video,
   Musiklatenz ist kein Anlass für Timingänderungen. Cleanup-Vertrag unverändert.
+
+- **Debug-Audio-SETUP-Latenzexperiment (2026-12-02, kein Gerätebeleg)**:
+  `debug.cardeck.audio_setup_latency_ms` (32..2000, leer/invalid/Release unverändert)
+  ersetzt nur `audioLatencyMs` des eindeutig ausgewählten102/media-Plans zentral
+  vor `nativeAirplaySetupPlan`, auch bei nativen /info- und dynamischen Plänen.
+  Sessionfester Snapshot vor dem ersten verschlüsselten Frame: Propertyänderungen
+  erst nächste Session; leer/invalid/Release baut keinen Observer.
+  Keine Typ-/Codec-/Capture-/Pacer-/Lead-/Zeitstempeländerung.
+  `PLAN ... unverified` ist kein Wirebeweis: `AUDIOSETUPEXP WIRE` liest tatsächliche
+  Rust-Ausgangsbytes (verschlüsselt: passive entschlüsselte Kopie) und gibt nur
+  erlaubte Skalarfelder aus. `confirmed` bestätigt den ausgehenden Request, nicht
+  HU-Annahme/Playout;250 trotz requested150 bedeutet `unchanged`. Bestätigung nur
+  bei passendem Format/spf/Port/Profil und aktiver verbindungseigener FIFO-Planrunde
+  mit steigender CSeq/frischer intern gehaltener Stream-ID. Fehlende Erwartungen,
+  Replay/Mehrdeutigkeit oder unvollständige Runde bleiben unbestätigt.
+  Details, Grenzen und späterer Standtest mit3–5 Stoppuhrmessungen pro Bedingung:
+  [AUDIO-SETUP-LATENCY-EXPERIMENT.md](../AUDIO-SETUP-LATENCY-EXPERIMENT.md).
