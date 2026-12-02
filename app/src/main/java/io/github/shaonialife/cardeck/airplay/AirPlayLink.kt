@@ -281,7 +281,7 @@ class AirPlayLink(
                 val action =
                     NativeBridge.nativeAirplayFlowStep(flowHandle, report.toByteArray())
                         ?: return null
-                val json = org.json.JSONObject(action)
+                val json = RustEventJson.parseObject(action)
                 when (json.optString("action")) {
                     "connect" -> {
                         // 平台节奏辅助（非决策）：吸收 mDNS 新结果 + 低频 ctrl 重公告
@@ -503,7 +503,7 @@ class AirPlayLink(
             if (event.isEmpty()) continue
             log("AIRPLAY: pump ev=$event")
             drainAndWrite()
-            val json = org.json.JSONObject(event)
+            val json = RustEventJson.parseObject(event)
             when (json.optString("type")) {
                 "info" -> {
                     // info 已回复 → 顺序流转配对（fw: ensureConnectedInternal）
@@ -664,7 +664,7 @@ class AirPlayLink(
                         // 之后——两次投递，2026-11-18 155 修复）
                         val pending = NativeBridge.nativeAirplayOnBytes(handle, ByteArray(0))
                         if (!pending.isNullOrEmpty()) {
-                            runCatching { org.json.JSONObject(pending) }.getOrNull()?.let {
+                            runCatching { RustEventJson.parseObject(pending) }.getOrNull()?.let {
                                 if (it.optString("type") == "recorded") controlEventQueue.offer(it)
                             }
                         }
@@ -676,7 +676,7 @@ class AirPlayLink(
                 val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n))
                 drainRustOutbound(handle, output)
                 if (!event.isNullOrEmpty()) {
-                    val json = runCatching { org.json.JSONObject(event) }.getOrNull()
+                    val json = runCatching { RustEventJson.parseObject(event) }.getOrNull()
                     val t = json?.optString("type")
                     if (json != null && (t == "streamSetup" || t == "recorded")) {
                         controlEventQueue.offer(json)
@@ -1385,7 +1385,7 @@ class AirPlayLink(
             val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n)) ?: continue
             drain()
             if (event.isEmpty()) continue
-            val json = org.json.JSONObject(event)
+            val json = RustEventJson.parseObject(event)
             when (json.optString("type")) {
                 "info" -> {
                     rustInfoEvent = json
@@ -2296,37 +2296,40 @@ class AirPlayLink(
                             NativeBridge.nativeAirplayEventOnBytes(controlSessionHandle, buffer.copyOf(count))
                         pumpEventOutbound()
                         if (eventsJson.isNullOrEmpty() || eventsJson == "[]") continue
-                        val arr = org.json.JSONArray(eventsJson)
-                        for (i in 0 until arr.length()) {
-                            val ev = arr.optJSONObject(i) ?: continue
-                            when (ev.optString("type")) {
-                                "modesChanged" -> {
-                                    // 车机 changeModes：状态镜像 + 归还窗口回调
-                                    // （200+status+params 应答已由 Rust 自动排入出站；
-                                    // 语义布尔由 Rust 下沉直给——R2 壳层定形）
-                                    val restored =
-                                        onCarModesEvent(
-                                            ev.optBoolean("phoneCall"),
-                                            ev.optBoolean("speechActive"),
-                                            ev.optBoolean("screenBorrowed"),
-                                        )
-                                    if (restored) onModesRestored?.invoke()
-                                }
-                                "command" -> {
-                                    val body = ev.optJSONObject("body") ?: continue
-                                    try {
-                                        onCommand(jsonToCommandMap(body))
-                                    } catch (error: Exception) {
-                                        log("EVENT: 命令处理异常 - ${error.message}")
+                        // 容错解析（2026-12-02 FATAL 定谳）：Rust 空值 `"speechMode":}` 先补 null；
+                        // 彻底坏的一批/单条处理异常记录后跳过——读取线程绝不能因一条事件死掉
+                        // （死了=此后无方向盘键/requestSiri，视频照跑；见 RustEventJson）
+                        for (ev in RustEventJson.decodeBatch(eventsJson, log)) {
+                            RustEventJson.guarded({ ev.toString() }, log) {
+                                when (ev.optString("type")) {
+                                    "modesChanged" -> {
+                                        // 车机 changeModes：状态镜像 + 归还窗口回调
+                                        // （200+status+params 应答已由 Rust 自动排入出站；
+                                        // 语义布尔由 Rust 下沉直给——R2 壳层定形）
+                                        val restored =
+                                            onCarModesEvent(
+                                                ev.optBoolean("phoneCall"),
+                                                ev.optBoolean("speechActive"),
+                                                ev.optBoolean("screenBorrowed"),
+                                            )
+                                        if (restored) onModesRestored?.invoke()
                                     }
+                                    "command" -> {
+                                        val body = ev.optJSONObject("body") ?: return@guarded
+                                        try {
+                                            onCommand(jsonToCommandMap(body))
+                                        } catch (error: Exception) {
+                                            log("EVENT: 命令处理异常 - ${error.message}")
+                                        }
+                                    }
+                                    "reply" -> {
+                                        // 车机对我方命令的应答：不回、不记录（回应答触发乒乓回声）
+                                    }
+                                    "error" ->
+                                        // fw: NSTCP verify failed 即断（Rust 已摘除通道）——
+                                        // 事件通道死 = 整条会话将拆，走 IOException 拆链路径
+                                        throw IOException("rust 通道错误: ${ev.optString("message")}")
                                 }
-                                "reply" -> {
-                                    // 车机对我方命令的应答：不回、不记录（回应答触发乒乓回声）
-                                }
-                                "error" ->
-                                    // fw: NSTCP verify failed 即断（Rust 已摘除通道）——
-                                    // 事件通道死 = 整条会话将拆，走 IOException 拆链路径
-                                    throw IOException("rust 通道错误: ${ev.optString("message")}")
                             }
                         }
                     }
@@ -2343,6 +2346,33 @@ class AirPlayLink(
                     NativeBridge.nativeAirplayEventIapBind(controlSessionHandle, 0)
                     iapLink?.close()
                     iapLink = null
+                } catch (error: Throwable) {
+                    // 非 IO 的意外退出（Error/漏网异常；单条事件异常已在上面跳过）：
+                    // 绝不能留「视频照跑、车机输入全死」的半残会话（2026-12-02 实录）。
+                    // 关事件 socket = 接收端视作事件连接断开并拆会话 → 推流终止 →
+                    // VideoSender.onEnded → 保留态/自动重连（既有 EOF 路径）。
+                    log(
+                        "EVENT: 读取线程意外退出——${error.javaClass.simpleName}: " +
+                            "${RustEventJson.clip(error.message.orEmpty())}；关闭事件通道，交既有断链/保留期处理",
+                    )
+                    try {
+                        // Wie der IOException-Zweig: EOF-Runde markieren und Medien-Gate freigeben
+                        // (sonst wartet ein zurückgestellter Medienstart bis zum Timeout).
+                        runCatching {
+                            eofRound?.let { round ->
+                                round.markEof()
+                                log("EOFEXP: 事件通道结束 ${EofRound.fmtSecs(round.sinceConnectMs())}")
+                            }
+                            planGate.signal("closed")
+                        }
+                        stopTunnelDataPlane()
+                        NativeBridge.nativeAirplayEventIapBind(controlSessionHandle, 0)
+                        iapLink?.close()
+                        iapLink = null
+                    } finally {
+                        runCatching { socket.close() }
+                        if (error is InterruptedException) Thread.currentThread().interrupt()
+                    }
                 }
             }, "event-reader").apply {
                 isDaemon = true
