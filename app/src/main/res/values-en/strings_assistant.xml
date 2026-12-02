@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_steering_assistant">Car voice button</string>
+    <string name="settings_steering_assistant_android">Android default assistant</string>
+    <string name="settings_steering_assistant_note">Forward the car’s Siri button-down request. First select a default digital assistant in the phone’s system settings; CarDeck does not change the assistant role. Voice mode is not guaranteed. This does not enable the car microphone.</string>
+</resources>

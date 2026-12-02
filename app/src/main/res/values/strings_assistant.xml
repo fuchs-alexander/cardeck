@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_steering_assistant">车机语音键</string>
+    <string name="settings_steering_assistant_android">Android 默认助手</string>
+    <string name="settings_steering_assistant_note">转发车机的 Siri 按下请求。请先在手机系统设置中选择默认数字助理；本应用不修改助手角色。不保证进入语音模式，也不启用车载麦克风。</string>
+</resources>

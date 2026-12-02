@@ -8,6 +8,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import io.github.shaonialife.cardeck.R
 import io.github.shaonialife.cardeck.bt.AutoConnectPrefs
+import io.github.shaonialife.cardeck.input.SteeringAssistantPrefs
 
 /**
  * 「杂项设置」面板：不属于任何主题域的开关。2026-10-26 从「显示」面板拆出
@@ -23,6 +24,28 @@ class MiscPanelFragment : SettingsPanelFragment() {
 
     override fun onViewCreated(view: View) {
         val ctx = requireContext()
+
+        // 只选择转发方式，不修改 Android 助手角色；默认关保持原行为。
+        val assistantOff = view.findViewById<TextView>(R.id.btnSteeringAssistantOff)
+        val assistantAndroid = view.findViewById<TextView>(R.id.btnSteeringAssistantAndroid)
+
+        fun refreshAssistant() {
+            val enabled = SteeringAssistantPrefs.enabled(ctx)
+            listOf(assistantOff to !enabled, assistantAndroid to enabled).forEach { (button, selected) ->
+                button.isSelected = selected
+                button.setBackgroundResource(if (selected) R.drawable.bg_segment_sel else R.drawable.bg_segment)
+                button.setTextColor(if (selected) 0xFFFFFFFF.toInt() else 0xFF8E8E93.toInt())
+            }
+        }
+        refreshAssistant()
+        assistantOff.setOnClickListener {
+            SteeringAssistantPrefs.setEnabled(ctx, false)
+            refreshAssistant()
+        }
+        assistantAndroid.setOnClickListener {
+            SteeringAssistantPrefs.setEnabled(ctx, true)
+            refreshAssistant()
+        }
 
         // 上车自动连接（车机蓝牙 ACL 连上时自动拉起会话）：默认开
         val autoConnectOn = view.findViewById<TextView>(R.id.btnAutoConnectOn)

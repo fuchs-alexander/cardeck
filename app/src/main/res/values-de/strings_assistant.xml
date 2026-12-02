@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_steering_assistant">Sprachtaste im Auto</string>
+    <string name="settings_steering_assistant_android">Android-Standardassistent</string>
+    <string name="settings_steering_assistant_note">Siri-Tastendruck des Autos weiterleiten. Zuerst in den Systemeinstellungen des Handys einen digitalen Standardassistenten wählen; CarDeck ändert die Assistentenrolle nicht. Kein garantierter Sprachmodus. Das Fahrzeugmikrofon wird dadurch nicht aktiviert.</string>
+</resources>

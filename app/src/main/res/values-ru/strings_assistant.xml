@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_steering_assistant">Голосовая кнопка автомобиля</string>
+    <string name="settings_steering_assistant_android">Системный ассистент Android</string>
+    <string name="settings_steering_assistant_note">Передавать запрос нажатия кнопки Siri от автомобиля. Сначала выберите цифрового ассистента в системных настройках телефона; CarDeck не меняет роль ассистента. Голосовой режим не гарантируется. Микрофон автомобиля не включается.</string>
+</resources>

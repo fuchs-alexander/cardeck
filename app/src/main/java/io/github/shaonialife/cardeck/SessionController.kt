@@ -339,6 +339,15 @@ object SessionController {
     @Volatile
     var currentClient: AirPlayLink? = null
 
+    private val steeringAssistantGeneration =
+        java.util.concurrent.atomic
+            .AtomicLong()
+
+    internal fun steeringAssistantSessionGuard(): () -> Boolean {
+        val generation = steeringAssistantGeneration.get()
+        return { steeringAssistantGeneration.get() == generation }
+    }
+
     // ---- 电源状态注入（0xAE01 电池接线，2026-11-23 固件 type 表定谳）----
     // ACTION_BATTERY_CHANGED 为 sticky 广播：会话建立时注册即拿到当前值，
     // 立即推一轮（等效固件「订阅 → 平台首推快照」）；此后变化即推。
@@ -1407,6 +1416,8 @@ object SessionController {
         keepDisplays: Boolean = false,
         keepPhoneScreen: Boolean = false,
     ) {
+        // 先撤销助手请求；视频/音频收尾可能阻塞，不能等 currentClient 清空。
+        steeringAssistantGeneration.incrementAndGet()
         // 电源注入随会话拆除（先解广播再清 client——relay 里 currentClient
         // 判空双保险）
         unregisterBatteryRelay()
@@ -3171,8 +3182,28 @@ object SessionController {
                         // 旋钮旋转映射每会话读一次（debug 包 setprop debug.cardeck.knob_rotate_mode）
                         HidNavigation.rotateMode = KnobRotateMode.read()
                         appendLog("HID: 旋钮旋转映射=${HidNavigation.rotateMode}")
+                        val assistantSessionActive = steeringAssistantSessionGuard()
+                        val steeringAssistant =
+                            io.github.shaonialife.cardeck.input.SteeringAssistantDispatcher(
+                                enabled = {
+                                    io.github.shaonialife.cardeck.input.SteeringAssistantPrefs
+                                        .enabled(context)
+                                },
+                                active = {
+                                    assistantSessionActive() &&
+                                        currentClient === client &&
+                                        !client.cancelled &&
+                                        !connectCancelled
+                                },
+                                now = { android.os.SystemClock.uptimeMillis() },
+                                enqueue = { task -> Bg.run("steering-assistant") { task() } },
+                                execute = { command -> Shell.exec(command, 3_000L).ok },
+                                log = ::appendLog,
+                            )
                         client.connectEventChannel(eventsWrite, eventsRead, setup) { command ->
                             when (command["type"]) {
+                                "requestSiri" -> steeringAssistant.onCommand(command)
+
                                 "hidSendReport" -> {
                                     val uuid = command["uuid"]?.toString()
                                     val report = command["hidReport"] as? ByteArray ?: return@connectEventChannel
