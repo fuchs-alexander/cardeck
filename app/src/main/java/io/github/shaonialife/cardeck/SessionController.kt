@@ -766,6 +766,9 @@ object SessionController {
     /** 视频推流是否在进行（AutoStop：推流中 ACL 断开不算下车）。 */
     fun isStreaming(): Boolean = videoSender?.isRunning == true
 
+    /** 车机侧断开后虚拟屏是否处于保留态（AutoStop：保留态由保留期收尾，ACL 宽限期不抢先收摊）。 */
+    fun isDisplayRetentionActive(): Boolean = displayRetentionActive.get()
+
     fun startConnection(context: Context) {
         // Debug-Vorschau (PreviewGate): CarPlay hat Vorrang – eine laufende Vorschau
         // wird beendet. Asynchron, damit der UI-Thread nicht blockiert; Displays baut

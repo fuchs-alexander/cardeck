@@ -25,6 +25,31 @@ object AutoStopPolicy {
 
         /** 推流仍在进行：ACL 断开不是下车（BMW 无线 CarPlay 期间会主动断 BT，2026-11-29 实测）。 */
         IGNORE_STREAMING,
+
+        /**
+         * 本轮已建立过 CarPlay、车机侧断开后虚拟屏处于保留态：交由保留期处理（3 个重试窗口，
+         * 结束时按「上车自动连接」收起会话与服务）——ACL 断开/宽限期不得抢先收摊，否则
+         * 下一轮要重新入网（2026-12-02 BMW G11：HU 推流前 ~1s 断 ACL、~10s 后 EOF，
+         * 宽限期在保留态里到点把会话+服务整个收掉，下一轮多花 ~3.5s）。
+         */
+        IGNORE_RETENTION,
+    }
+
+    /** 宽限期到点的结论（日志区分用；只有 [STOP_SESSION] 才收摊）。 */
+    enum class GraceOutcome {
+        STOP_SESSION,
+
+        /** 宽限期内目标车机 ACL 重连 / 新一轮连接：抖动，保持会话。 */
+        ACL_RECONNECTED,
+
+        /** 推流仍在进行。 */
+        IGNORE_STREAMING,
+
+        /** 保留态：交由保留期处理。 */
+        IGNORE_RETENTION,
+
+        /** 其它（会话已不在 / 本轮未建立）：不再满足收摊条件。 */
+        NO_LONGER_STOP,
     }
 
     @Volatile
@@ -56,10 +81,33 @@ object AutoStopPolicy {
         token: Long,
         sessionRunning: Boolean,
         streaming: Boolean = false,
-    ): Boolean = token == aclGeneration && decide(sessionRunning, streaming) == Decision.STOP_SESSION
+        retentionActive: Boolean = false,
+    ): Boolean = afterGrace(token, sessionRunning, streaming, retentionActive) == GraceOutcome.STOP_SESSION
+
+    /** 宽限期到点的完整结论（[shouldStopAfterGrace] 的带原因版本）。 */
+    fun afterGrace(
+        token: Long,
+        sessionRunning: Boolean,
+        streaming: Boolean = false,
+        retentionActive: Boolean = false,
+    ): GraceOutcome {
+        if (token != aclGeneration) return GraceOutcome.ACL_RECONNECTED
+        return when (decide(sessionRunning, streaming, retentionActive)) {
+            Decision.STOP_SESSION -> GraceOutcome.STOP_SESSION
+            Decision.IGNORE_STREAMING -> GraceOutcome.IGNORE_STREAMING
+            Decision.IGNORE_RETENTION -> GraceOutcome.IGNORE_RETENTION
+            Decision.IGNORE_NOT_ESTABLISHED, Decision.STOP_IDLE_SERVICE -> GraceOutcome.NO_LONGER_STOP
+        }
+    }
 
     /** 下车宽限期（kopfloser Betrieb：短暂 ACL/HFP 抖动不应结束会话）。 */
     const val STOP_GRACE_MS = 10_000L
+
+    /**
+     * 宽限期判定「收摊」后的复核间隔：VideoSender 停止（推流=false）到 onEnded 进入保留态
+     * 之间有几十毫秒空窗，而 BMW 的 HU 看门狗 EOF 恰好与宽限期几乎同时到点（2026-12-02）。
+     */
+    const val STOP_SETTLE_MS = 2_000L
 
     /** AirPlay 连接序完成、视频推流已装配：此后 ACL 断开按「下车」处理。 */
     fun onCarPlayEstablished() {
@@ -71,16 +119,21 @@ object AutoStopPolicy {
     fun decide(
         sessionRunning: Boolean,
         streaming: Boolean = false,
-    ): Decision = decide(sessionRunning, establishedThisRound, streaming)
+        retentionActive: Boolean = false,
+    ): Decision = decide(sessionRunning, establishedThisRound, streaming, retentionActive)
 
     fun decide(
         sessionRunning: Boolean,
         establishedThisRound: Boolean,
         streaming: Boolean = false,
+        retentionActive: Boolean = false,
     ): Decision =
         when {
             !sessionRunning -> Decision.STOP_IDLE_SERVICE
             streaming -> Decision.IGNORE_STREAMING
+            // 保留态只会在建立过 CarPlay 之后进入（屏在 + 车机侧断开）；放在 established
+            // 之前判定，保留期回连轮（尚未重新建立）同样交由保留期处理
+            retentionActive -> Decision.IGNORE_RETENTION
             establishedThisRound -> Decision.STOP_SESSION
             else -> Decision.IGNORE_NOT_ESTABLISHED
         }

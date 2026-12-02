@@ -58,6 +58,45 @@ class CarPlayService : Service() {
                 }
     }
 
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /**
+     * 下车宽限期到点（主线程）。到点重新取状态：宽限期内车机可能已 EOF 拆链进入保留态
+     * （BMW G11：推流前 ~1s 断 ACL、~10s 后 HU 看门狗 EOF——两者几乎同时到点），此时交给
+     * 保留期。VideoSender.stop 置 running=false 与 onEnded 进保留态之间有几十毫秒空窗，
+     * 首次判定「收摊」时再等 [AutoStopPolicy.STOP_SETTLE_MS] 复核一次（[settled]=true）。
+     */
+    private fun checkStopGrace(
+        app: Context,
+        token: Long,
+        settled: Boolean,
+    ) {
+        when (
+            AutoStopPolicy.afterGrace(
+                token,
+                SessionController.isSessionRunning(),
+                SessionController.isStreaming(),
+                SessionController.isDisplayRetentionActive(),
+            )
+        ) {
+            AutoStopPolicy.GraceOutcome.STOP_SESSION ->
+                if (settled) {
+                    fileLog("SVC: 宽限期内车机未重连——收起会话")
+                    SessionController.disconnect(app)
+                } else {
+                    mainHandler.postDelayed({ checkStopGrace(app, token, settled = true) }, AutoStopPolicy.STOP_SETTLE_MS)
+                }
+            AutoStopPolicy.GraceOutcome.IGNORE_RETENTION ->
+                fileLog("SVC: 宽限期到——会话处于保留态，交由保留期处理，忽略")
+            AutoStopPolicy.GraceOutcome.IGNORE_STREAMING ->
+                fileLog("SVC: 宽限期到——推流仍在进行，忽略")
+            AutoStopPolicy.GraceOutcome.ACL_RECONNECTED,
+            AutoStopPolicy.GraceOutcome.NO_LONGER_STOP,
+            ->
+                fileLog("SVC: 宽限期内车机已重连/会话已变化——ACL 抖动，保持会话")
+        }
+    }
+
     private fun releaseLocks() {
         runCatching { wakeLock?.release() }
         wakeLock = null
@@ -73,29 +112,24 @@ class CarPlayService : Service() {
         // 下车：车机蓝牙 ACL 断开（由 startService 投递——服务在跑时进程已是前台服务态，
         // 不受后台启动限制）。disconnect 内部会 stopService → onDestroy。
         if (intent?.action == ACTION_AUTO_STOP_SESSION) {
-            when (AutoStopPolicy.decide(SessionController.isSessionRunning(), SessionController.isStreaming())) {
+            when (
+                AutoStopPolicy.decide(
+                    SessionController.isSessionRunning(),
+                    SessionController.isStreaming(),
+                    SessionController.isDisplayRetentionActive(),
+                )
+            ) {
                 AutoStopPolicy.Decision.STOP_SESSION -> {
                     // 宽限期去抖（无头场景）：短暂 ACL/HFP 抖动后车机会重新连入——期间有 ACL
                     // 连入或新一轮连接即作废；真下车时车机熄火，WiFi 侧会话也会自行结束。
                     val token = AutoStopPolicy.beginStopGrace()
                     val app = applicationContext
                     fileLog("SVC: 收到「下车自动结束」——${AutoStopPolicy.STOP_GRACE_MS / 1000}s 宽限期后确认")
-                    android.os
-                        .Handler(android.os.Looper.getMainLooper())
-                        .postDelayed({
-                            if (AutoStopPolicy.shouldStopAfterGrace(
-                                    token,
-                                    SessionController.isSessionRunning(),
-                                    SessionController.isStreaming(),
-                                )
-                            ) {
-                                fileLog("SVC: 宽限期内车机未重连——收起会话")
-                                SessionController.disconnect(app)
-                            } else {
-                                fileLog("SVC: 宽限期内车机已重连/会话已变化——ACL 抖动，保持会话")
-                            }
-                        }, AutoStopPolicy.STOP_GRACE_MS)
+                    mainHandler.postDelayed({ checkStopGrace(app, token, settled = false) }, AutoStopPolicy.STOP_GRACE_MS)
                 }
+                // 保留态：保留期（3 窗，结束时按「上车自动连接」收起会话与服务）负责收尾
+                AutoStopPolicy.Decision.IGNORE_RETENTION ->
+                    fileLog("SVC: 收到「下车自动结束」——会话处于保留态，交由保留期处理，忽略")
                 // 从未建立 CarPlay：ACL 断开是自身 RFCOMM 重试/车机拆链的抖动，
                 // 不是下车——保持会话与重试（服务已是前台态，无需重新 startForeground）
                 AutoStopPolicy.Decision.IGNORE_STREAMING ->
