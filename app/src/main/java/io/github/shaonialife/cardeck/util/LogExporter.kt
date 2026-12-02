@@ -19,8 +19,9 @@ import java.util.Locale
  *  - MediaStore.Downloads 无需任何存储权限，落盘即出现在系统「下载」目录，
  *    微信/QQ/邮件发送附件也能直接选到。
  *
- * 内容优先取 `files/main_debug.log`：它记录全部 appendLog（不受 UI 日志开关影响，
- * 最多保留最近 2MB）；文件不可读时才退回 UI 的内存缓冲（最近 20~40KB）。
+ * 内容优先取 `files/main_debug.log.1` + `files/main_debug.log`：记录全部 appendLog
+ * （不受 UI 日志开关影响；单文件超 2MB 轮转为 .1，最多保留约 4MB）；
+ * 文件不可读时才退回 UI 的内存缓冲（最近 20~40KB）。
  */
 object LogExporter {
     /** 导出范围：默认只导本次进程启动后的日志（历史轮次对排查是噪音）。 */
@@ -100,7 +101,7 @@ object LogExporter {
                 if (scope == Scope.CURRENT_SESSION) {
                     appendLine("（仅本次进程启动之后的日志；需要历史请点「导出全部」）")
                 } else {
-                    appendLine("（全部文件日志；文件最多 2MB，超出时系统只保留最近一段）")
+                    appendLine("（全部文件日志：main_debug.log.1 + main_debug.log，单文件超 2MB 轮转，最多约 4MB）")
                 }
                 append(fileLog)
                 if (!fileLog.endsWith('\n')) appendLine()
