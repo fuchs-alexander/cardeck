@@ -197,12 +197,32 @@ class NativeTunnelIap2Link(
         return out
     }
 
+    /**
+     * 实验 B（answer_comm）：Kotlin 主动发一条完整 `40 40` 会话消息。会话已关返回 null。
+     * 与 [close] 同锁，防止 destroy 与发送交错（锁序恒为 Kotlin [lock] → Rust 会话锁；
+     * Rust 回调线程（EventSink/Transport）从不取 [lock]，故无环）。**不得在 EventSink 回调里调。**
+     */
+    fun sendControlIfAlive(bytes: ByteArray): Int? =
+        synchronized(lock) {
+            val h = handle
+            if (h == 0L) null else NativeBridge.nativeSessionSendControl(h, bytes)
+        }
+
+    /** 实验 B 诊断：取走某类会话事件（同 [sendControlIfAlive] 的锁约束）。 */
+    fun takeEventsIfAlive(kind: Int): String? =
+        synchronized(lock) {
+            val h = handle
+            if (h == 0L) null else NativeBridge.nativeSessionTakeEvents(h, kind)
+        }
+
     fun close() {
-        if (handle != 0L) {
-            // 隧道态先拆（Rust 蹦床空操作化，防 close 后 TX-DROP 刷屏）
-            if (tunnelActive) NativeBridge.nativeAirplayTunnelDetach(handle)
-            NativeBridge.nativeSessionDestroy(handle)
-            handle = 0L
+        synchronized(lock) {
+            if (handle != 0L) {
+                // 隧道态先拆（Rust 蹦床空操作化，防 close 后 TX-DROP 刷屏）
+                if (tunnelActive) NativeBridge.nativeAirplayTunnelDetach(handle)
+                NativeBridge.nativeSessionDestroy(handle)
+                handle = 0L
+            }
         }
     }
 }

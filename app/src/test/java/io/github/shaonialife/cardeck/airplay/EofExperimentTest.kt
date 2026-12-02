@@ -224,7 +224,7 @@ class EofExperimentTest {
         assertEquals(4.454, round.planSecs()!!, 1e-9)
         assertEquals(
             "EOFEXP: mode=1 wave=4.454s plan=4.454s record=1.250s enc=4.460s audio=5.000s eof=10.050s " +
-                "iap_rx=[1d01:258,aa03:132,aa03:132]",
+                "answer=0 iap_rx=[1d01:258,aa03:132,aa03:132]",
             round.summary(),
         )
     }
@@ -233,7 +233,7 @@ class EofExperimentTest {
     fun roundSummaryMarksMissing() {
         val round = EofRound(MediaDeferMode.OFF) { 0L }
         assertEquals(
-            "EOFEXP: mode=0 wave=- plan=- record=- enc=- audio=- eof=- iap_rx=[]",
+            "EOFEXP: mode=0 wave=- plan=- record=- enc=- audio=- eof=- answer=0 iap_rx=[]",
             round.summary(),
         )
     }

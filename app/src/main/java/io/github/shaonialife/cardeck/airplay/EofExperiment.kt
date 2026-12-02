@@ -53,6 +53,8 @@ class EofExpSettings(
     val iapTrace: IapTraceMode,
     /** false = release：不建时间线、不打 EOFEXP/IAPTRACE、不推迟。 */
     val active: Boolean = true,
+    /** `debug.cardeck.answer_comm`（实验 B，见 AnswerCommExperiment.kt）。 */
+    val answerComm: AnswerCommMode = AnswerCommMode.OFF,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 3_000L
@@ -91,7 +93,7 @@ class EofExpSettings(
                     "1", "on", "true", "all" -> IapTraceMode.ALL
                     else -> IapTraceMode.WINDOW
                 }
-            return EofExpSettings(mode, timeout, trace)
+            return EofExpSettings(mode, timeout, trace, answerComm = AnswerCommMode.fromProperty(property("answer_comm")))
         }
     }
 }
@@ -220,8 +222,21 @@ class MediaPlanGate {
 /** 单轮时间线（相对事件通道连上的时刻），供 `EOFEXP:` 汇总行。 */
 class EofRound(
     val mode: MediaDeferMode,
+    /** 实验 B 模式码（`answer=` 字段）。 */
+    val answerMode: Int = 0,
     private val now: () -> Long,
 ) {
+    private val answers = ArrayList<String>()
+
+    /** 实验 B：记一次 0x4155/0x4158 应答（rc=null = 未发/异常）。 */
+    fun noteAnswer(
+        answerId: Int,
+        rc: Int?,
+    ) {
+        val at = fmt(rel(now()))
+        synchronized(answers) { answers += "%04x@%s rc=%s".format(answerId, at, rc?.toString() ?: "-") }
+    }
+
     val connectAtMs: Long = now()
 
     @Volatile private var planAt: Long? = null
@@ -286,8 +301,14 @@ class EofRound(
                 rx.joinToString(",") + if (rxDropped > 0) "…+$rxDropped" else ""
             }
         val plan = fmt(planSecs())
+        val answer =
+            if (answerMode == 0) {
+                "0"
+            } else {
+                synchronized(answers) { "$answerMode:[" + answers.joinToString(",") + "]" }
+            }
         return "EOFEXP: mode=${mode.code} wave=$plan plan=$plan record=${fmt(recordSecs())} " +
-            "enc=${fmt(encSecs())} audio=${fmt(rel(audioAt))} eof=${fmt(rel(eofAt))} iap_rx=[$list]"
+            "enc=${fmt(encSecs())} audio=${fmt(rel(audioAt))} eof=${fmt(rel(eofAt))} answer=$answer iap_rx=[$list]"
     }
 
     companion object {

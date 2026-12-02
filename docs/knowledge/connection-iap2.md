@@ -524,10 +524,35 @@
   屏幕流 keepAlive/帧（奥迪曾有屏幕 SETUP 后 ~2s 看门狗，BMW 未知：这正是 =1 与 =2 的对照点）。
   日志：`EOFEXP: 事件通道连上 = t0 …`、`EOFEXP: RECORD 应答 +x.xxxs`、`EOFEXP: plan complete（车机 AA03 …）+x.xxxs`、
   `EOFEXP: 推迟… / 闸门放行… 原因=aa03|timeout|closed`、`EOFEXP: 事件通道结束 +x.xxxs`，t0+12s 一行汇总
-  `EOFEXP: mode=… wave=… plan=… record=… enc=… audio=… eof=… iap_rx=[msgId:len,…]`（wave=plan，同源 AA03；
+  `EOFEXP: mode=… wave=… plan=… record=… enc=… audio=… eof=… answer=… iap_rx=[msgId:len,…]`（wave=plan，同源 AA03；
   `eof=-` = 稳定）。逐帧：`IAPTRACE: tx +t 16B [1d00]`（链路帧解析：FF 5A 头 9B，控制会话载荷
   `40 40 len msgId`；`ack`/`syn`/`marker`/`sN-cont`=分片）与 `IAPTRACE: rx +t aa03 132B`（只有完整会话
   消息；**纯 ACK 帧与原始入站字节只在 Rust**：native_debug `EVENT-IAP: N B 直喂`）。RTSP 请求/应答在
   Rust 内收发，**Kotlin 看不到每个 CSeq 的时延**（native_debug `RTSP->`/`RTSP<- cseq=` 对照）。
   A/B（只在停车时）：`setprop debug.cardeck.defer_media_until_plan 1` → 多次熄火/启动 → `2` → 多次 → `0`
   （基线）→ 多次；每次 `grep EOFEXP main_debug.log`，比较各模式 `eof=` 比例与 `plan=` 分布。
+- **BMW「~10s EOF」实验 B：补回 0x4155/0x4158 应答**（2026-12-02，`airplay/AnswerCommExperiment.kt`，仅 debug 包）。
+  新判据（12-02 20:03 两轮 EOF + 18:04 两轮）：车机在事件通道连上后 ~10.0–10.1s 内**收不到它自己的首个 0xFFFB**
+  （Location Info，57B 帧，对我方 0xFFFA 的回应）就发 EOF；MIB3 同形（PROTOCOL-NOTES §12「无 FFFB ~10s 断」）。
+  FFFB 之前车机按 ~1s 节拍依次发 0x5000（Rust 回 0x5001）→ 0x4154 StartCallStateUpdates → 0x4157
+  StartCommunicationsUpdates → 0x10DA → 0xFFFB。Rust 对 0x4154/0x4157 **只回链路 ACK**；真 iPhone 与
+  旧 Kotlin `VirtualIap2Link`（`git show c9f33db^`）回 0x4155/0x4158。假设：车机每步等应答、等不到才按节拍
+  推进，于是 FFFB 落到看门狗之后（只部分有据——车机对已应答的消息同样 ~1s 一条）。
+  实现：隧道会话 `onSessionMessage` 钩（Rust EventSink 回调线程，疑似持会话锁）里**只判定+投递**到独立
+  单线程执行器 `answer-comm`，执行器上 `NativeBridge.nativeSessionSendControl(隧道句柄, 完整 40 40 帧)`
+  （Rust 封 FF 5A、seq/ack、校验、重传；出站仍走 `sendIap` 控制通道 POST，故 IAPTRACE tx 里可见 `[4155]`）。
+  发送与 `NativeTunnelIap2Link.close()` 同锁（锁序恒为 Kotlin 锁 → Rust 会话锁；回调线程从不取该锁），
+  句柄已 0 / 链已换则不发（`ANSWERCOMM: skip … 会话已关`）。每条隧道会话、每个应答 id 至多一次。
+  **BT 链（`transport/Iap2LinkChannel`）不挂此钩**——实验只针对 WLAN 隧道（EOF 判据在隧道上）。
+  字节：0x4155 = `40 40 00 0B 41 55 00 05 00 02 00`（参数 0x0002 Status=0 = 无通话；与旧实现逐字节一致）；
+  0x4158 = 旧常量 `MIB3_COMMUNICATIONS_UPDATE_IDLE`（真车形态派生）的同一参数集合与取值，只把 0x0004 运营商名
+  「无SIM卡」换成空串 `00 05 00 04 00`，总长 0x64→0x5B（91B，参数 0..17 缺 3，全 1B 数据）。
+  属性（下一轮连接生效，AirPlayLink 构造时读）：`debug.cardeck.answer_comm` 0=现状（默认，钩/执行器都不建，
+  行为与原来一致）/ 1=4155+4158 / 2=只 4155 / 3=只 4158。首个应答发出后同执行器上一次性只读诊断
+  `nativeSessionTakeEvents(隧道句柄, 2)`（comm 类；隧道侧无其他消费者，BT 链 pacer 每秒都取），记
+  `ANSWERCOMM: comm-events(kind=2) …`。
+  日志：`ANSWERCOMM: 启用 mode=…`、`ANSWERCOMM: tx +t 11B [4154→4155] mode=1 rc=N ok=… dur=…ms hex=…`
+  （rc 为 Rust 原始返回码，语义未知，ok=rc>0 仅参考），汇总行 `answer=1:[4155@6.560s rc=1,4158@7.570s rc=1]`
+  （0 时 `answer=0`）。评估：`grep -E "EOFEXP|ANSWERCOMM|IAPTRACE" main_debug.log`。成功判据：
+  `IAPTRACE: rx +t fffb` **首个 < ~8s**（t0=事件通道连上）、`eof=-`（无 ~10s EOF），且在**多次熄火/启动**上
+  稳定优于 `answer_comm=0` 的同条件基线（单次不算数）；A/B 用 2/3 分离两条应答的贡献。
