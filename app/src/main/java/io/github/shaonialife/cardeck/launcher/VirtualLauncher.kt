@@ -1314,6 +1314,19 @@ object VirtualLauncher {
             val gridOk = startOn(gridDisplayId, "$selfPkg/${GridActivity::class.java.name}")
             appContextRef = context.applicationContext
             log("LAUNCHER: dock=$dockOk grid=$gridOk gridDisplay=$gridDisplayId")
+            // 复用屏补帧（2026-12-02 G11「复用后左侧 dock 全黑」）：新 composer 的输入
+            // 纹理在收到首帧前不画；SF 不会为内容不变的屏往新 surface 主动合成，
+            // 静态 dock 因此一直黑。复用成功的屏让自有 Activity 主动重绘。
+            scheduleReuseRedraw(
+                "Dock",
+                ReusedDisplayRedraw.kickDelays(reuse, retainedIds[0], dockDisplayId),
+                log,
+            ) { DockActivity.current }
+            scheduleReuseRedraw(
+                "Grid",
+                ReusedDisplayRedraw.kickDelays(reuse, retainedIds[1], gridDisplayId),
+                log,
+            ) { GridActivity.current }
             // 固定应用启动到固定屏（新屏无既有任务：MULTIPLE_TASK 直接新建实例）。
             // 应用侧会话启动放 display 创建成功之后（awaitPending 已在 attach 开头排空）。
             // 复用路径先查任务：任务还在屏上（常态）→ am start 带回前台即可，
@@ -1459,6 +1472,32 @@ object VirtualLauncher {
      * 固定应用任务、卡片尺寸、合成布局全部恢复（那条路径本就逐项对账，比跨会话
      * 恢复仪表盘状态简单且天然自洽）。
      */
+
+    /**
+     * 复用屏补帧：按 [delays] 在主线程对 [activity] 的 decorView invalidate，
+     * 迫使 SF 往新接回的 surface 合成一帧（见 [ReusedDisplayRedraw]）。
+     * 空列表 = 不复用/已回退新建，不做任何事。Activity 不在或已销毁则跳过。
+     */
+    private fun scheduleReuseRedraw(
+        name: String,
+        delays: List<Long>,
+        log: (String) -> Unit,
+        activity: () -> android.app.Activity?,
+    ) {
+        if (delays.isEmpty()) return
+        val present = activity() != null
+        log("LAUNCHER: 复用后重绘 $name（${delays.joinToString("/")}ms，实例=${if (present) "在" else "无"}）")
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        delays.forEach { delayMs ->
+            main.postDelayed({
+                val act = activity()
+                if (act != null && !act.isDestroyed && !act.isFinishing) {
+                    act.window?.decorView?.invalidate()
+                }
+            }, delayMs)
+        }
+    }
+
     fun resetUiToDesktopForRetention() {
         mapFullscreen = false
         pinnedFullscreen = false
