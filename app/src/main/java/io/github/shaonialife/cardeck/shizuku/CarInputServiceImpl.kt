@@ -1902,13 +1902,18 @@ class CarInputServiceImpl(
         displayId: Int,
         surface: Surface,
     ): Boolean {
-        val vd = synchronized(virtualDisplays) { virtualDisplays[displayId] } ?: return false
+        val vd = synchronized(virtualDisplays) { virtualDisplays[displayId] }
+        if (vd == null) {
+            fileLog("setDisplaySurface #$displayId -> 非本进程持有")
+            return false
+        }
         return try {
             vd.setSurface(surface)
-            Log.i(TAG, "setDisplaySurface id=$displayId")
+            // 文件留痕（复用诊断）：surface 名与 dumpsys display 的 mCurrentSurface 可直接对照
+            fileLog("setDisplaySurface #$displayId ok name=${runCatching { vd.display?.name }.getOrNull()} surface=$surface")
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "setDisplaySurface $displayId failed: $t")
+            fileLog("setDisplaySurface #$displayId failed: $t")
             false
         }
     }

@@ -972,6 +972,23 @@ object VirtualLauncher {
         this.composer = composer
         val displaysCreated = arrayOf(false)
         composer.onSurfacesReady = { dockSurface, appSurface, appHiSurface, mapSurface, pinnedSurface ->
+            // dock 保留屏不复用、本轮重建（SF 换 surface 后 dock 屏 powerMode 卡 Off——
+            // 定谳与依据见 RetainedDisplayReuse）。顺序同 detach：先移除自有 dock 任务
+            // （屏无 DESTROY_CONTENT_ON_REMOVAL，否则任务被 reparent 上手机），再释放屏；
+            // 新屏由下方 obtain/回退路径新建，DockActivity 由 startOn 冷启动。
+            if (reuseRetained && RetainedDisplayReuse.rebuildDock(reuseRetained, retainedIds[RetainedDisplayReuse.SLOT_DOCK])) {
+                val oldDockId = retainedIds[RetainedDisplayReuse.SLOT_DOCK]
+                runCatching { DockActivity.current?.finishAndRemoveTask() }
+                val released =
+                    if (useTrusted) {
+                        runCatching { CarInputClient.service?.releaseDisplay(oldDockId) == true }.getOrDefault(false)
+                    } else {
+                        runCatching { dockDisplay?.release() }.isSuccess.also { dockDisplay = null }
+                    }
+                retainedIds[RetainedDisplayReuse.SLOT_DOCK] = -1
+                dockDisplayId = -1
+                log("LAUNCHER: dock 保留屏不复用——移除任务并释放 CarPlayDock#$oldDockId（released=$released），本轮重建")
+            }
             // 优先：Shizuku shell 创建受信虚拟屏（VIRTUAL_DISPLAY_FLAG_TRUSTED）——
             // 允许第三方应用的新任务落在该屏；解决「应用内跳转的任务被重定向到手机主屏」。
             var viaService = false
@@ -1012,7 +1029,7 @@ object VirtualLauncher {
                         trusted: Boolean,
                     ): Int {
                         val retainedId = retainedIds[slot]
-                        if (reuseRetained && retainedId >= 0) {
+                        if (reuseRetained && retainedId >= 0 && RetainedDisplayReuse.reuseSlot(slot)) {
                             val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
                             val display = dm.getDisplay(retainedId)
                             if (display == null) {
@@ -1035,6 +1052,7 @@ object VirtualLauncher {
                             if (svc!!.setDisplaySurface(retainedId, surface)) {
                                 val suffix = if (size.x != w || size.y != h) "（resize 后）" else ""
                                 log("LAUNCHER: 复用保留屏 $name#$retainedId$suffix")
+                                log("LAUNCHER: 复用 setSurface $name#$retainedId → input=$surface")
                                 return retainedId
                             }
                             log("LAUNCHER: 保留屏 $name#$retainedId 接 surface 失败——释放重建")
@@ -1133,7 +1151,7 @@ object VirtualLauncher {
                     slot: Int,
                     surface: Surface,
                 ): Boolean {
-                    if (!reuseRetained) return false
+                    if (!reuseRetained || !RetainedDisplayReuse.reuseSlot(slot)) return false
                     val vd =
                         when (slot) {
                             0 -> dockDisplay
@@ -1314,19 +1332,6 @@ object VirtualLauncher {
             val gridOk = startOn(gridDisplayId, "$selfPkg/${GridActivity::class.java.name}")
             appContextRef = context.applicationContext
             log("LAUNCHER: dock=$dockOk grid=$gridOk gridDisplay=$gridDisplayId")
-            // 复用屏补帧（2026-12-02 G11「复用后左侧 dock 全黑」）：新 composer 的输入
-            // 纹理在收到首帧前不画；SF 不会为内容不变的屏往新 surface 主动合成，
-            // 静态 dock 因此一直黑。复用成功的屏让自有 Activity 主动重绘。
-            scheduleReuseRedraw(
-                "Dock",
-                ReusedDisplayRedraw.kickDelays(reuse, retainedIds[0], dockDisplayId),
-                log,
-            ) { DockActivity.current }
-            scheduleReuseRedraw(
-                "Grid",
-                ReusedDisplayRedraw.kickDelays(reuse, retainedIds[1], gridDisplayId),
-                log,
-            ) { GridActivity.current }
             // 固定应用启动到固定屏（新屏无既有任务：MULTIPLE_TASK 直接新建实例）。
             // 应用侧会话启动放 display 创建成功之后（awaitPending 已在 attach 开头排空）。
             // 复用路径先查任务：任务还在屏上（常态）→ am start 带回前台即可，
@@ -1472,32 +1477,6 @@ object VirtualLauncher {
      * 固定应用任务、卡片尺寸、合成布局全部恢复（那条路径本就逐项对账，比跨会话
      * 恢复仪表盘状态简单且天然自洽）。
      */
-
-    /**
-     * 复用屏补帧：按 [delays] 在主线程对 [activity] 的 decorView invalidate，
-     * 迫使 SF 往新接回的 surface 合成一帧（见 [ReusedDisplayRedraw]）。
-     * 空列表 = 不复用/已回退新建，不做任何事。Activity 不在或已销毁则跳过。
-     */
-    private fun scheduleReuseRedraw(
-        name: String,
-        delays: List<Long>,
-        log: (String) -> Unit,
-        activity: () -> android.app.Activity?,
-    ) {
-        if (delays.isEmpty()) return
-        val present = activity() != null
-        log("LAUNCHER: 复用后重绘 $name（${delays.joinToString("/")}ms，实例=${if (present) "在" else "无"}）")
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
-        delays.forEach { delayMs ->
-            main.postDelayed({
-                val act = activity()
-                if (act != null && !act.isDestroyed && !act.isFinishing) {
-                    act.window?.decorView?.invalidate()
-                }
-            }, delayMs)
-        }
-    }
-
     fun resetUiToDesktopForRetention() {
         mapFullscreen = false
         pinnedFullscreen = false
