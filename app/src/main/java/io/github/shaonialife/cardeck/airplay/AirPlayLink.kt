@@ -651,6 +651,10 @@ class AirPlayLink(
         output: java.io.OutputStream,
     ) {
         sessionPumpHandle = handle
+        log(
+            "CTRLPOLL: soTimeout=${ctrlFlush.pollMs}ms iap_flush=${if (ctrlFlush.iapFlush) 1 else 0} " +
+                "drain_trace=${if (ctrlFlush.drainTrace) 1 else 0}",
+        )
         Thread({
             val buf = ByteArray(16 * 1024)
             while (!cancelled && sessionPumpHandle == handle) {
@@ -658,7 +662,7 @@ class AirPlayLink(
                     try {
                         input.read(buf)
                     } catch (_: java.net.SocketTimeoutException) {
-                        drainRustOutbound(handle, output)
+                        drainRustOutbound(handle, output, "poll")
                         // 超时轮询也要进 on_bytes：Rust 侧可能缓存着待交付的
                         // Step（plan 收尾 `recorded` 排在末条流 `streamSetup`
                         // 之后——两次投递，2026-11-18 155 修复）
@@ -674,7 +678,7 @@ class AirPlayLink(
                     }
                 if (n < 0) break
                 val event = NativeBridge.nativeAirplayOnBytes(handle, buf.copyOf(n))
-                drainRustOutbound(handle, output)
+                drainRustOutbound(handle, output, "rx")
                 if (!event.isNullOrEmpty()) {
                     val json = runCatching { RustEventJson.parseObject(event) }.getOrNull()
                     val t = json?.optString("type")
@@ -696,7 +700,7 @@ class AirPlayLink(
                             log("VOLUME: 车机初始音量=${"%.1f".format(db)}dB——回写激活（fw: pending set-volume）")
                             NativeBridge.nativeAirplayApplyVolume(handle, (db * 100).toInt())
                         }
-                        drainRustOutbound(handle, output)
+                        drainRustOutbound(handle, output, "volume")
                     }
                 }
             }
@@ -706,16 +710,68 @@ class AirPlayLink(
         }
     }
 
+    /**
+     * 控制通道出站排空。iap_flush=1（默认）：take+write 同在 [rtspWriteLock] 内——
+     * 并发排空（泵 / ctrl-flush / requestUI 等）写网序 == Rust 出队序 == nonce 序；
+     * iap_flush=0：旧形态（锁外 take）。写网异常原样抛出（调用方旧处理不变）。
+     */
     private fun drainRustOutbound(
         handle: Long,
         output: java.io.OutputStream,
+        reason: String,
     ) {
-        NativeBridge.nativeAirplayTakeOutbound(handle)?.let { bytes ->
-            synchronized(rtspWriteLock) {
-                output.write(bytes)
+        val bytes =
+            controlDrainer.drain(ctrlFlush.iapFlush, { NativeBridge.nativeAirplayTakeOutbound(handle) }) { b ->
+                output.write(b)
                 output.flush()
-            }
-        }
+            } ?: return
+        noteCtrlDrain(bytes.size, reason)
+    }
+
+    private fun noteCtrlDrain(
+        bytes: Int,
+        reason: String,
+    ) {
+        ctrlDrainStats.note(reason)
+        if (ctrlFlush.drainTrace) log(CtrlDrainTrace.format(eofRound?.sinceConnectMs(), bytes, reason))
+    }
+
+    /**
+     * 控制通道即时冲洗请求（Rust 出站只入队的调用点之后调）。在独立线程 ctrl-flush 上执行：
+     * 调用点可能是 Rust 回调线程（TransportSender → sendIap，疑似持隧道会话锁），
+     * 那里不取 Kotlin 写锁——锁序恒为 rtspWriteLock → Rust 控制会话锁，与泵一致。
+     * iap_flush=0 → 无执行器，什么都不做（旧行为：等泵 soTimeout）。
+     */
+    private fun requestControlFlush(reason: String) {
+        val scheduler = ctrlFlushScheduler ?: return
+        pendingFlushReason = reason
+        scheduler.request()
+    }
+
+    private fun flushControlNow() {
+        val h = sessionPumpHandle
+        if (h == 0L || h != controlSessionHandle) return
+        val sock = socket?.takeUnless { it.isClosed } ?: return
+        val out = sock.getOutputStream()
+        // 句柄复核在 rtspWriteLock 内（take 之前）：close() 先清句柄、再过同一把锁，
+        // 然后才 Destroy——冲洗线程不会拿已销毁句柄 take（无 use-after-free）。
+        val bytes =
+            controlDrainer.drain(true, {
+                if (h == sessionPumpHandle && h == controlSessionHandle) {
+                    NativeBridge.nativeAirplayTakeOutbound(h)
+                } else {
+                    null
+                }
+            }) { b ->
+                out.write(b)
+                out.flush()
+            } ?: return
+        noteCtrlDrain(bytes.size, pendingFlushReason)
+    }
+
+    private fun onControlFlushError(error: Throwable) {
+        val n = ctrlFlushErrors.incrementAndGet()
+        if (n <= 3) log("CTRLFLUSH: 冲洗失败#$n ${error.javaClass.simpleName}: ${error.message}")
     }
 
     /** 取初始音量（GET_PARAMETER volume；应答经泵 on_bytes 事件回）。 */
@@ -723,7 +779,7 @@ class AirPlayLink(
         val h = sessionPumpHandle
         if (h == 0L) return
         NativeBridge.nativeAirplayFetchVolume(h)
-        socket?.let { drainRustOutbound(h, it.getOutputStream()) }
+        socket?.let { drainRustOutbound(h, it.getOutputStream(), "fetchvol") }
     }
 
     /**
@@ -793,6 +849,7 @@ class AirPlayLink(
         Thread({
             while (isSessionAlive() && sessionPumpHandle != 0L) {
                 NativeBridge.nativeAirplayKeepAlive(sessionPumpHandle)
+                requestControlFlush("keep")
                 Thread.sleep(2_017)
             }
         }, "rust-feedback").apply {
@@ -872,6 +929,7 @@ class AirPlayLink(
         planGate.signal("closed")
         // 实验 B：排队中的应答在会话已关时自行跳过（句柄 0 / 链已换），不中断进行中的 JNI
         answerCommExecutor?.shutdown()
+        // 冲洗执行器不关（runFlow 每轮 connect 前都 close；空闲线程自行退出）
         stopTunnelDataPlane()
         teardownSession()
         timingServer.stop()
@@ -893,7 +951,12 @@ class AirPlayLink(
         controlSessionHandle = 0L
         setupTraceReadKey = null
         if (sessionPumpHandle == h) sessionPumpHandle = 0L
-        if (h != 0L) NativeBridge.nativeAirplayDestroy(h)
+        // 句柄销毁前过一次 rtspWriteLock：进行中的冲洗 take/写网收尾（socket 已关，写网
+        // 立即失败不会久等）；之后的冲洗在锁内复核句柄已清，不再 take（防 use-after-free）
+        if (h != 0L) {
+            synchronized(rtspWriteLock) {}
+            NativeBridge.nativeAirplayDestroy(h)
+        }
     }
 
     /** fw: sendTeardownWithStreamDescArray——会话收尾通知。 */
@@ -902,12 +965,10 @@ class AirPlayLink(
         if (h == 0L) return
         runCatching {
             NativeBridge.nativeAirplayTeardown(h)
-            NativeBridge.nativeAirplayTakeOutbound(h)?.let { bytes ->
-                val out = socket?.getOutputStream() ?: return@let
-                synchronized(rtspWriteLock) {
-                    out.write(bytes)
-                    out.flush()
-                }
+            controlDrainer.drain(ctrlFlush.iapFlush, { NativeBridge.nativeAirplayTakeOutbound(h) }) { bytes ->
+                val out = socket?.getOutputStream() ?: return@drain
+                out.write(bytes)
+                out.flush()
             }
         }
     }
@@ -1023,6 +1084,7 @@ class AirPlayLink(
         // 的推断，与有声版不符）。命令体在 Rust，加密走会话 cipher。
         NativeBridge.nativeAirplayAssertModesControl(controlSessionHandle)
         pumpEventOutbound()
+        requestControlFlush("modes")
         log("AIRPLAY: modesChanged（声明持有主屏/主音频资源）[控制通道]")
         return true
     }
@@ -1092,6 +1154,30 @@ class AirPlayLink(
     }
 
     /**
+     * requestUI / modesScreen 的出站排空（Bg 线程，与泵并发）：写网失败只记日志（旧行为），
+     * 返回取出的字节（无 = null；写网失败时仍返回已取出的字节，同旧逻辑的 drained 计数）。
+     */
+    private fun drainControlFor(
+        reason: String,
+        label: String,
+    ): ByteArray? {
+        var taken: ByteArray? = null
+        runCatching {
+            controlDrainer.drain(ctrlFlush.iapFlush, {
+                NativeBridge.nativeAirplayTakeOutbound(controlSessionHandle)?.also { taken = it }
+            }) { out ->
+                socket?.getOutputStream()?.apply {
+                    write(out)
+                    flush()
+                }
+            }
+        }.onFailure { log("AIRPLAY: $label 写网失败 - ${it.message}") }
+        val out = taken?.takeIf { it.isNotEmpty() } ?: return null
+        noteCtrlDrain(out.size, reason)
+        return out
+    }
+
+    /**
      * 请求车机 UI（车机桌面 OEM 图标点击语义）：会话保持不断，车机切回原
      * 界面。协议形在 Rust（EventChannel::send_request_car_ui——fw:
      * _carEndpoint_RequestCarUI @0x2277e8ab8 → requestUI 命令；接收端
@@ -1111,23 +1197,15 @@ class AirPlayLink(
         //
         // **诊断（本轮）**：真车点击后车机不切界面，需区分「没入队」「入队了
         // 没写出」「写出去了车机不理」——记录实际 drain 的字节数。
-        val out = NativeBridge.nativeAirplayTakeOutbound(controlSessionHandle)
+        // 判形：dump 前 96 字节——若是 `ff 5a`（iAP2 链路帧）说明取错了池子；
+        // 若是 `POST /command` 说明是 RTSP 请求。（iap_flush=1：take 与写网同锁）
+        val out = drainControlFor("ui", "requestUI")
         val n = out?.size ?: 0
-        if (out != null && n > 0) {
-            // 判形：dump 前 96 字节——若是 `ff 5a`（iAP2 链路帧）说明取错了池子；
-            // 若是 `POST /command` 说明是 RTSP 请求。
+        if (out != null) {
             log(
                 "AIRPLAY: requestUI drain hex=" +
                     out.take(96).joinToString(" ") { "%02x".format(it) },
             )
-            synchronized(rtspWriteLock) {
-                runCatching {
-                    socket?.getOutputStream()?.apply {
-                        write(out)
-                        flush()
-                    }
-                }.onFailure { log("AIRPLAY: requestUI 写网失败 - ${it.message}") }
-            }
         }
         log("AIRPLAY: requestUI（请求车机 UI）[控制通道] ok=$sent drained=${n}B")
         return sent
@@ -1155,18 +1233,7 @@ class AirPlayLink(
         val result = NativeBridge.nativeAirplayModesScreen(controlSessionHandle, if (toIos) 1 else 0)
         val sent = result.isNullOrEmpty() || !result.contains("\"type\":\"error\"")
         if (!sent) log("EVENT: modesScreen 发送失败(rust) - $result")
-        val out = NativeBridge.nativeAirplayTakeOutbound(controlSessionHandle)
-        val n = out?.size ?: 0
-        if (out != null && n > 0) {
-            synchronized(rtspWriteLock) {
-                runCatching {
-                    socket?.getOutputStream()?.apply {
-                        write(out)
-                        flush()
-                    }
-                }.onFailure { log("AIRPLAY: modesScreen 写网失败 - ${it.message}") }
-            }
-        }
+        val n = drainControlFor("modesScreen", "modesScreen")?.size ?: 0
         if (sent) screenOwnedByIos = toIos
         log(
             "AIRPLAY: modesScreen（screen→${if (toIos) "iOS [1,1]" else "Car [2,2]+[2,1]"}）[控制通道] " +
@@ -1403,7 +1470,7 @@ class AirPlayLink(
                                 "timingPort=${pendingSetupInfo!!.timingPort} " +
                                 "display=${pendingSetupInfo!!.displayWidth}x${pendingSetupInfo!!.displayHeight}",
                         )
-                        sock.soTimeout = 1_000
+                        sock.soTimeout = ctrlFlush.pollMs
                         startSessionPump(handle, input, output)
                         return "{\"op\":\"setupOk\"}"
                     }
@@ -1440,7 +1507,7 @@ class AirPlayLink(
                                     "timingPort=${pendingSetupInfo!!.timingPort} " +
                                     "display=${pendingSetupInfo!!.displayWidth}x${pendingSetupInfo!!.displayHeight}",
                             )
-                            sock.soTimeout = 1_000
+                            sock.soTimeout = ctrlFlush.pollMs
                             startSessionPump(handle, input, output)
                             return "{\"op\":\"setupOk\"}"
                         }
@@ -1459,7 +1526,7 @@ class AirPlayLink(
                             "display=${pendingSetupInfo!!.displayWidth}x${pendingSetupInfo!!.displayHeight}",
                     )
                     // §10.57：会话生命周期 Rust 泵（控制通道读写单持有者）
-                    sock.soTimeout = 1_000
+                    sock.soTimeout = ctrlFlush.pollMs
                     startSessionPump(handle, input, output)
                     return "{\"op\":\"setupOk\"}"
                 }
@@ -1639,6 +1706,28 @@ class AirPlayLink(
     /** 本连接的实验开关（构造时读一次 debug 属性；release = [EofExpSettings.DISABLED]）。 */
     val eofSettings: EofExpSettings = EofExpSettings.read()
 
+    /** 控制通道冲洗开关（见 ControlOutbound.kt；release = [ControlFlushSettings.DEFAULTS]：修复生效）。 */
+    val ctrlFlush: ControlFlushSettings = ControlFlushSettings.read()
+
+    // rtspWriteLock 声明在类尾——lazy 避免初始化序取到 null
+    private val controlDrainer by lazy { ControlOutboundDrainer(rtspWriteLock) }
+
+    @Volatile
+    private var ctrlDrainStats = CtrlDrainStats()
+
+    @Volatile
+    private var pendingFlushReason: String = "iap"
+
+    private val ctrlFlushErrors =
+        java.util.concurrent.atomic
+            .AtomicInteger(0)
+
+    private val ctrlFlushExecutor: java.util.concurrent.ExecutorService? =
+        if (ctrlFlush.iapFlush) ControlFlushExecutors.create(CTRL_FLUSH_THREAD) else null
+
+    private val ctrlFlushScheduler: CoalescingFlush? =
+        ctrlFlushExecutor?.let { ex -> CoalescingFlush(ex, ::onControlFlushError) { flushControlNow() } }
+
     /** 当前轮时间线（事件通道连上时新建；null = 未连/实验关闭）。 */
     @Volatile
     var eofRound: EofRound? = null
@@ -1653,11 +1742,16 @@ class AirPlayLink(
         planGate.signal("superseded") // 旧闸门上若有等待者，放行
         planGate = MediaPlanGate()
         if (!eofSettings.active) return
-        val round = EofRound(eofSettings.mode, eofSettings.answerComm.code) { android.os.SystemClock.uptimeMillis() }
+        val stats = CtrlDrainStats()
+        ctrlDrainStats = stats
+        val round =
+            EofRound(eofSettings.mode, eofSettings.answerComm.code, ctrl = { ctrlFlush.summary() + " " + stats.summary() }) {
+                android.os.SystemClock.uptimeMillis()
+            }
         eofRound = round
         log(
             "EOFEXP: 事件通道连上 = t0 mode=${eofSettings.mode.code} timeout=${eofSettings.timeoutMs}ms " +
-                "iap_trace=${eofSettings.iapTrace} answer_comm=${eofSettings.answerComm.code}",
+                "iap_trace=${eofSettings.iapTrace} answer_comm=${eofSettings.answerComm.code} ${ctrlFlush.summary()}",
         )
         Thread({
             try {
@@ -1749,6 +1843,8 @@ class AirPlayLink(
         NativeBridge.nativeAirplaySendIapControl(controlSessionHandle, data)
         val sent = true
         pumpEventOutbound()
+        // 根因修复（BMW ~10s EOF）：入队即冲洗，不再等泵 soTimeout（≤1s/步）
+        requestControlFlush("iap")
         sendIapCount++
         traceIapTx(data)
         if (sendIapCount <= 10) {
@@ -1985,6 +2081,8 @@ class AirPlayLink(
         /** `EOFEXP:` 汇总行相对事件通道连上的时刻（EOF 看门狗 ~10.05s 之后）。 */
         const val EOFEXP_SUMMARY_DELAY_MS = 12_000L
 
+        const val CTRL_FLUSH_THREAD = "ctrl-flush"
+
         // D7 基线三常量（audioCandidates 的兜底档；位图/流类型语义在 Rust
         // audio_semantics 模块——R2 壳层定形）。
 
@@ -2150,9 +2248,9 @@ class AirPlayLink(
         // 事件，改为排队等前一个 plan 收尾；无锁环：两调用方无反向锁）
         controlEventQueue.clear()
         NativeBridge.nativeAirplaySetupPlan(h, planJson.toByteArray(), 1)
-        drainRustOutbound(h, sock.getOutputStream())
+        drainRustOutbound(h, sock.getOutputStream(), "plan")
         NativeBridge.nativeAirplayMarkPlanModes(h)
-        drainRustOutbound(h, sock.getOutputStream())
+        drainRustOutbound(h, sock.getOutputStream(), "plan")
         val deadline = System.currentTimeMillis() + timeoutMs
         val streams = HashMap<Int, org.json.JSONObject>()
         while (System.currentTimeMillis() < deadline) {

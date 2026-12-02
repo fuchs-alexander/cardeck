@@ -230,6 +230,18 @@ class EofExperimentTest {
     }
 
     @Test
+    fun roundSummaryIncludesControlFlushFields() {
+        val stats = CtrlDrainStats()
+        stats.note("iap")
+        val round = EofRound(MediaDeferMode.OFF, ctrl = { "poll=50ms flush=1 " + stats.summary() }) { 0L }
+        assertEquals(
+            "EOFEXP: mode=0 wave=- plan=- record=- enc=- audio=- eof=- answer=0 " +
+                "poll=50ms flush=1 drains=[iap:1] iap_rx=[]",
+            round.summary(),
+        )
+    }
+
+    @Test
     fun roundSummaryMarksMissing() {
         val round = EofRound(MediaDeferMode.OFF) { 0L }
         assertEquals(

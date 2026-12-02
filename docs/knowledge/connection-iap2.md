@@ -578,3 +578,38 @@
   兜底：读取线程若仍因非 IO 异常退出，记 `EVENT: 读取线程意外退出——…` 并关闭事件 socket，交接收端
   拆会话 → 推流终止 → `onEnded` → 保留态/自动重连，绝不留「有画面无输入」的半残会话。
   配对/连接序/会话泵的 Rust JSON 解析同改走 `RustEventJson.parseObject`。
+- **BMW「~10s EOF」根因：控制通道出站只入队不冲洗**（2026-12-02，`airplay/ControlOutbound.kt`，**默认生效**）。
+  `sendIap()` 只调 `nativeAirplaySendIapControl`（POST /command 进 Rust 出站缓冲）；真正写控制 socket 的
+  只有会话泵——多数情况等泵 `read()` 的 `soTimeout = 1_000` 到期（或碰巧 `fetchVolume`/`modesScreen`/plan
+  排空）。车机收到后 2–7ms 就回，于是隧道链每一步 ~1s，首个 0xFFFB 落在 8.5–10.1s（iPhone ~2.3s），
+  看门狗 ~10.04s 拆会话。74 轮统计：无「快步」的轮 EOF 26:10，有 ≥1 快步（碰巧被别处排空）的轮 6:32
+  稳定。「音量 451 能推动链」= 我方 `fetchVolume` 顺手排空；实验 A 模式 1/2 无效同理。
+  修复：① `sendIap`（及 `assertModes` 控制通道、feedback 'keep'）入队后 `requestControlFlush` → 独立单线程
+  `ctrl-flush`（合并式：突发只排一轮，运行中新入队必再排一轮）立即 `drainRustOutbound`。**不在调用线程冲洗**：
+  `sendIap` 由 Rust TransportSender 回调（隧道会话，疑似持会话锁）进来，那里取 `rtspWriteLock` 会形成新的
+  锁序边；冲洗线程不持任何 Rust 锁，锁序恒为 `rtspWriteLock → Rust 控制会话锁`，与泵一致；Rust→Kotlin 回调
+  （TransportSender/EventSink）从不取 `rtspWriteLock`，故无环。② `drainRustOutbound`/`requestCarUi`/
+  `modesScreen`/teardown 的 `nativeAirplayTakeOutbound` 移进 `rtspWriteLock`（take+write 原子，写网序 == 出队序
+  == nonce 序；同 `pumpEventOutbound` 2026-11-04 BAD_DECRYPT 结论——冲洗线程使并发排空变多，必须原子）。
+  **冲洗执行器不随 `close()` 关闭**（审查 2026-12-02 改正：`runFlow` 每轮 connect 前都调 `close()`，
+  初版 `shutdown` 会让整条连接的冲洗被拒、修复整体失效）：单线程 core=0，空闲 10s 线程自退，无泄漏。
+  防 use-after-free：冲洗在 `rtspWriteLock` 内复核句柄（== 泵句柄 == 控制句柄）才 take；`close()` 先清句柄、
+  关 socket，再空过一次 `rtspWriteLock` 后才 Destroy。
+  冲洗失败（socket 已断等）记 `CTRLFLUSH: 冲洗失败#n …`（每连接 ≤3 行），不吞；泵路径的写网异常处理不变。
+  属性（debug 包，下一轮连接生效；release 恒为默认 = 修复生效）：
+  `debug.cardeck.iap_flush` 1（默认）/ 0（**完全旧行为**：无冲洗线程、锁外 take，作 A/B 与应急回退）；
+  `debug.cardeck.ctrl_poll_ms` 泵 read 超时，默认 1000，夹 20..1000（独立于 iap_flush；泵超时分支只做
+  排空 + 空 on_bytes 轮询，无计数/日志，50ms ≈ 每秒 20 次 JNI，可忽略）；
+  `debug.cardeck.ctrl_drain_trace` 0（默认）/ 1：每次**实际**写出打 `CTRLDRAIN +t.tttS nB grund=iap|keep|modes|poll|rx|volume|fetchvol|plan|ui|modesScreen`
+  （t 相对 EOFEXP t0；默认关——IAPTRACE tx/rx 间隔与 EOFEXP `drains=[…]` 已能证明冲洗生效，逐次行只在需要时开）。
+  车机入站 SYN/纯 ACK 原始字节在 Kotlin **不可见**（事件通道 iAPSendMessage 在 Rust 内直喂隧道端点，
+  Kotlin 只拿到完整会话消息的 EventSink 镜像）→ 看 native_debug `EVENT-IAP`。
+  日志：泵启动 `CTRLPOLL: soTimeout=1000ms iap_flush=1 drain_trace=0`；`EOFEXP: 事件通道连上 … poll=1000ms flush=1`；
+  汇总 `EOFEXP: … answer=0 poll=1000ms flush=1 drains=[iap:n,keep:m,rx:k,…] iap_rx=[…]`
+  （修复生效时 `iap:` 计数 ≫ 0、`poll:` 很少——旧行为下 iAP 字节几乎全由 `poll:` 带出）。
+  A/B（只在停车时，每档多次熄火/启动，单次不算）：
+  1) `iap_flush=1`（默认）单独测：`ctrl_poll_ms` 不设、`answer_comm=0`、`defer_media_until_plan=0`；
+  2) 需要时 `iap_flush=0` + `ctrl_poll_ms=50` 单独测（只缩轮询、不即时冲洗，验证同一机理）；
+  3) 基线 `iap_flush=0`、`ctrl_poll_ms` 不设。之后才 A/B `answer_comm`。
+  成功判据：native_debug `POST /command` 的 200 应答 < 60ms（相对请求）、`IAPTRACE` 相邻 tx→rx ≪ 1s、
+  首个 `IAPTRACE: rx … fffb` < 5s、`EOFEXP … eof=-`。
