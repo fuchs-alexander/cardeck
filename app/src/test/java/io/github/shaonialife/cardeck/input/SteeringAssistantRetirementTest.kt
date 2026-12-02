@@ -45,6 +45,7 @@ class SteeringAssistantRetirementTest {
                 active = sessionActive,
                 now = { 0L },
                 enqueue = { pending.add(it) },
+                launch = { true },
                 execute = {
                     shellCalls++
                     true

@@ -2,5 +2,5 @@
 <resources>
     <string name="settings_steering_assistant">Car voice button</string>
     <string name="settings_steering_assistant_android">Android default assistant</string>
-    <string name="settings_steering_assistant_note">Forward the car’s Siri button-down request. First select a default digital assistant in the phone’s system settings; CarDeck does not change the assistant role. Voice mode is not guaranteed. This does not enable the car microphone.</string>
+    <string name="settings_steering_assistant_note">On by default; can be switched off. Open the default assistant on the car app display, then send the experimental assistant key. Only a verified new Claude voice task is moved to the car; no retry on timeout and no guarantee of in-car voice. Select a default digital assistant in the phone’s settings first. CarDeck does not change the role or enable the car microphone.</string>
 </resources>

@@ -13,14 +13,14 @@ import org.robolectric.annotation.Config
 @Config(sdk = [31])
 class SteeringAssistantPrefsTest {
     @Test
-    fun defaultsOffAndChoicePersists() {
+    fun defaultsOnAndExplicitOffPersists() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context
             .getSharedPreferences("settings", Context.MODE_PRIVATE)
             .edit()
             .clear()
             .commit()
-        assertFalse(SteeringAssistantPrefs.enabled(context))
+        assertTrue(SteeringAssistantPrefs.enabled(context))
         SteeringAssistantPrefs.setEnabled(context, true)
         assertTrue(SteeringAssistantPrefs.enabled(context))
         SteeringAssistantPrefs.setEnabled(context, false)

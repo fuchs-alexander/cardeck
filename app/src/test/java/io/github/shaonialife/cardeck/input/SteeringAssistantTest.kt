@@ -54,6 +54,7 @@ class SteeringAssistantTest {
                 active = { true },
                 now = { 0L },
                 enqueue = { pending.add(it) },
+                launch = { true },
                 execute = {
                     commands.add(it)
                     true
@@ -82,6 +83,7 @@ class SteeringAssistantTest {
                     active = { active },
                     now = { 0L },
                     enqueue = { pending.add(it) },
+                    launch = { true },
                     execute = {
                         calls++
                         true
@@ -106,6 +108,7 @@ class SteeringAssistantTest {
                 active = { true },
                 now = { time },
                 enqueue = { pending.add(it) },
+                launch = { true },
                 execute = {
                     calls++
                     error("unavailable")

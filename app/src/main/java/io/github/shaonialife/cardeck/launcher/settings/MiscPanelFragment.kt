@@ -25,7 +25,7 @@ class MiscPanelFragment : SettingsPanelFragment() {
     override fun onViewCreated(view: View) {
         val ctx = requireContext()
 
-        // 只选择转发方式，不修改 Android 助手角色；默认关保持原行为。
+        // 只选择转发方式，不修改 Android 助手角色；默认开，保留用户明确保存的关。
         val assistantOff = view.findViewById<TextView>(R.id.btnSteeringAssistantOff)
         val assistantAndroid = view.findViewById<TextView>(R.id.btnSteeringAssistantAndroid)
 
