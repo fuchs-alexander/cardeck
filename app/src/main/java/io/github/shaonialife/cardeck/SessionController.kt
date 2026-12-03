@@ -208,6 +208,8 @@ object SessionController {
      * 桌面音乐卡的按钮与车机/方向盘媒体键（Consumer HID）共用这一路径。
      */
     fun dispatchMediaKey(keyCode: Int) {
+        io.github.shaonialife.cardeck.input.AssistantMediaUserIntent
+            .record()
         val ctx = appContext ?: return
         val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
@@ -339,6 +341,29 @@ object SessionController {
     private val steeringAssistantGeneration =
         java.util.concurrent.atomic
             .AtomicLong()
+
+    private val steeringAssistantLock = Any()
+    private var steeringAssistantMusic: io.github.shaonialife.cardeck.input.AssistantMusicPauseScope? = null
+
+    internal fun withSteeringAssistantSession(
+        guard: () -> Boolean,
+        action: () -> Unit,
+    ): Boolean {
+        synchronized(steeringAssistantLock) {
+            if (!guard()) return false
+            action()
+            return true
+        }
+    }
+
+    private fun invalidateSteeringAssistant(guard: () -> Boolean = { true }) {
+        synchronized(steeringAssistantLock) {
+            if (!guard()) return
+            steeringAssistantGeneration.incrementAndGet()
+            steeringAssistantMusic?.invalidate()
+            steeringAssistantMusic = null
+        }
+    }
 
     internal fun steeringAssistantSessionGuard(): () -> Boolean {
         val generation = steeringAssistantGeneration.get()
@@ -850,6 +875,7 @@ object SessionController {
         context: Context,
         userInitiated: Boolean = false,
     ) {
+        invalidateSteeringAssistant()
         val hadProjection = CarPlayService.mediaProjection != null
         ConnectingBanner.dismiss()
         if (userInitiated) {
@@ -1388,7 +1414,7 @@ object SessionController {
         keepPhoneScreen: Boolean = false,
     ) {
         // 先撤销助手请求；视频/音频收尾可能阻塞，不能等 currentClient 清空。
-        steeringAssistantGeneration.incrementAndGet()
+        invalidateSteeringAssistant()
         // 电源注入随会话拆除（先解广播再清 client——relay 里 currentClient
         // 判空双保险）
         unregisterBatteryRelay()
@@ -3154,6 +3180,44 @@ object SessionController {
                         HidNavigation.rotateMode = KnobRotateMode.read()
                         appendLog("HID: 旋钮旋转映射=${HidNavigation.rotateMode}")
                         val assistantSessionActive = steeringAssistantSessionGuard()
+                        val assistantLinkActive = {
+                            assistantSessionActive() && currentClient === client && !client.cancelled && !connectCancelled
+                        }
+                        val assistantMusic =
+                            io.github.shaonialife.cardeck.input.AssistantMusicAndroid.createScope(
+                                context = context,
+                                active = assistantLinkActive,
+                                route = { audioSender?.takeIf { it.isRunning } },
+                                commit = { version, originalRoute, action ->
+                                    var accepted = false
+                                    withSteeringAssistantSession(assistantLinkActive) {
+                                        io.github.shaonialife.cardeck.input.AssistantMediaUserIntent.ifUnchanged(version) {
+                                            if (audioSender === originalRoute && audioSender?.isRunning == true) {
+                                                accepted = true
+                                                action()
+                                            }
+                                        }
+                                    }
+                                    accepted
+                                },
+                                dump = {
+                                    if (!assistantLinkActive()) {
+                                        null
+                                    } else {
+                                        val result = Shell.exec("dumpsys activity activities", 750L)
+                                        result.output.takeIf { result.ok && assistantLinkActive() }
+                                    }
+                                },
+                                log = ::appendLog,
+                            )
+                        synchronized(steeringAssistantLock) {
+                            if (assistantLinkActive()) {
+                                steeringAssistantMusic?.invalidate()
+                                steeringAssistantMusic = assistantMusic
+                            } else {
+                                assistantMusic.invalidate()
+                            }
+                        }
                         val steeringAssistant =
                             io.github.shaonialife.cardeck.input.SteeringAssistantCarFlow.create(
                                 context = context,
@@ -3161,14 +3225,10 @@ object SessionController {
                                     io.github.shaonialife.cardeck.input.SteeringAssistantPrefs
                                         .enabled(context)
                                 },
-                                active = {
-                                    assistantSessionActive() &&
-                                        currentClient === client &&
-                                        !client.cancelled &&
-                                        !connectCancelled
-                                },
+                                active = assistantLinkActive,
                                 enqueue = { task -> Bg.run("steering-assistant") { task() } },
                                 log = ::appendLog,
+                                music = assistantMusic,
                             )
                         client.connectEventChannel(eventsWrite, eventsRead, setup) { command ->
                             when (command["type"]) {
@@ -3459,6 +3519,7 @@ object SessionController {
                                         avcProfile = debugVideo?.profile,
                                         avcLevel = debugVideo?.level,
                                         onEnded = {
+                                            invalidateSteeringAssistant(assistantSessionActive)
                                             // 会话真实结束：解除静默降噪（客户端恢复探测/重连）
                                             appendLog(">>> CarPlay 会话结束（推流终止）——恢复蓝牙探测")
                                             BtSessionGate.sessionActive = false

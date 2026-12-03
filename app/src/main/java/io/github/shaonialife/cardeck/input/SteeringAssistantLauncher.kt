@@ -6,10 +6,14 @@ import android.provider.Settings
 import io.github.shaonialife.cardeck.launcher.VirtualLauncher
 
 object SteeringAssistantLauncher {
-    fun defaultPackage(context: Context): String? =
+    fun defaultPackage(
+        context: Context,
+        log: (String) -> Unit = {},
+    ): String? =
         try {
             selectedAssistant(context)?.packageName
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            log("ASSIST: 默认助手读取失败 阶段=默认包归属 异常类型=${error.javaClass.simpleName}")
             null
         }
 
@@ -43,8 +47,11 @@ object SteeringAssistantLauncher {
             }
             // launcher intent 也可能指向非导出的 alias；不能借 Shizuku/root 绕过组件边界。
             val info = context.packageManager.getActivityInfo(component, 0)
-            if (!info.exported || !info.enabled || info.applicationInfo?.enabled != true ||
-                info.packageName != component.packageName || info.name != component.className
+            if (!info.exported ||
+                !info.enabled ||
+                info.applicationInfo?.enabled != true ||
+                info.packageName != component.packageName ||
+                info.name != component.className
             ) {
                 log("ASSIST: 默认助手桌面入口未导出、被停用或元数据不匹配，取消车机启动")
                 return false
@@ -54,8 +61,8 @@ object SteeringAssistantLauncher {
             if (launched) onResolved(component)
             log(if (launched) "ASSIST: 默认助手车机启动命令成功（不代表界面已可见）" else "ASSIST: 默认助手车机启动失败")
             launched
-        } catch (_: Exception) {
-            log("ASSIST: 默认助手读取或车机启动异常，取消助手键")
+        } catch (error: Exception) {
+            log("ASSIST: 默认助手读取或车机启动异常，取消助手键 阶段=默认助手启动 异常类型=${error.javaClass.simpleName}")
             false
         }
     }

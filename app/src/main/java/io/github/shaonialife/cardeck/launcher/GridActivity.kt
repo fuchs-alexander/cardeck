@@ -367,6 +367,8 @@ class GridActivity : AppCompatActivity() {
 
     /** 音乐控制：系统媒体键（AudioManager 全局路由给活跃媒体会话，无需权限）。 */
     private fun dispatchMediaKey(keyCode: Int) {
+        io.github.shaonialife.cardeck.input.AssistantMediaUserIntent
+            .record()
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
         audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))

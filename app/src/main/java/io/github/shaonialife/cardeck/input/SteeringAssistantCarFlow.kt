@@ -26,6 +26,7 @@ object SteeringAssistantCarFlow {
         launchApp: (ComponentName) -> Boolean = VirtualLauncher::launchApp,
         display: () -> Int = { VirtualLauncher.appDisplayId },
         sleep: (Long) -> Unit = Thread::sleep,
+        music: AssistantMusicPauseScope? = null,
     ): SteeringAssistantDispatcher {
         var launched: ComponentName? = null
         var launchDisplay = -1
@@ -35,7 +36,7 @@ object SteeringAssistantCarFlow {
                 launchDisplay > 0 &&
                 display() == launchDisplay &&
                 launched != null &&
-                SteeringAssistantLauncher.defaultPackage(context) == launched?.packageName &&
+                SteeringAssistantLauncher.defaultPackage(context, log) == launched?.packageName &&
                 launched?.packageName?.let { appDisplayRoute(context, it) } == true
         }
         val relay =
@@ -44,7 +45,8 @@ object SteeringAssistantCarFlow {
                 uid = {
                     try {
                         launched?.packageName?.let { context.packageManager.getApplicationInfo(it, 0).uid }
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        log("ASSIST: 助手 UID 读取失败 阶段=任务归属 异常类型=${error.javaClass.simpleName}")
                         null
                     }
                 },
@@ -70,6 +72,7 @@ object SteeringAssistantCarFlow {
             now = now,
             enqueue = enqueue,
             launch = {
+                music?.abandonAfterKey() // 新助手请求不继承旧请求的恢复权。
                 launched = null
                 launchDisplay = display()
                 if (launchDisplay <= 0 || !enabled() || !active()) {
@@ -87,7 +90,7 @@ object SteeringAssistantCarFlow {
                                 enabled() &&
                                     active() &&
                                     display() == launchDisplay &&
-                                    SteeringAssistantLauncher.defaultPackage(context) == component.packageName &&
+                                    SteeringAssistantLauncher.defaultPackage(context, log) == component.packageName &&
                                     launchApp(component)
                             }
                         },
@@ -98,7 +101,18 @@ object SteeringAssistantCarFlow {
             execute = { exec(it, 3000L).ok },
             log = log,
             beforeVoice = { stillSelected() && relay.snapshotBeforeKey() },
-            afterVoice = relay::moveFreshOverlay,
+            pauseMusic = {
+                if (launched?.packageName == ClaudeAssistantTaskRelay.CLAUDE) music?.beforeKey()
+            },
+            abortMusicBeforeKey = {
+                if (stillSelected()) music?.abortBeforeKey() else music?.abandonAfterKey()
+            },
+            abandonMusicAfterKey = { music?.abandonAfterKey() },
+            afterVoice = {
+                val ownedTask = relay.moveFreshOverlay(it)
+                music?.voiceStarted(ownedTask)
+            },
+            voiceReady = stillSelected,
         )
     }
 }
