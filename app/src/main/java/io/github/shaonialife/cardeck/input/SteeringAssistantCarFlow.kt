@@ -27,6 +27,8 @@ object SteeringAssistantCarFlow {
         display: () -> Int = { VirtualLauncher.appDisplayId },
         sleep: (Long) -> Unit = Thread::sleep,
         music: AssistantMusicPauseScope? = null,
+        onOwnVoice: (AssistantVoiceTask?) -> Unit = {},
+        onVoiceAbandon: () -> Unit = {},
     ): SteeringAssistantDispatcher {
         var launched: ComponentName? = null
         var launchDisplay = -1
@@ -72,6 +74,7 @@ object SteeringAssistantCarFlow {
             now = now,
             enqueue = enqueue,
             launch = {
+                onVoiceAbandon()
                 music?.abandonAfterKey() // 新助手请求不继承旧请求的恢复权。
                 launched = null
                 launchDisplay = display()
@@ -107,10 +110,14 @@ object SteeringAssistantCarFlow {
             abortMusicBeforeKey = {
                 if (stillSelected()) music?.abortBeforeKey() else music?.abandonAfterKey()
             },
-            abandonMusicAfterKey = { music?.abandonAfterKey() },
+            abandonMusicAfterKey = {
+                music?.abandonAfterKey()
+                onVoiceAbandon()
+            },
             afterVoice = {
                 val ownedTask = relay.moveFreshOverlay(it)
                 music?.voiceStarted(ownedTask)
+                onOwnVoice(ownedTask)
             },
             voiceReady = stillSelected,
         )

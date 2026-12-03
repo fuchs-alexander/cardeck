@@ -256,6 +256,12 @@ class AirPlayLink(
         windowMs: Long,
         noPairingHint: Boolean,
     ): SetupInfo? {
+        voiceMicEnabled =
+            io.github.shaonialife.cardeck.audio.voicemic.VoiceMicOwnership
+                .enabled(io.github.shaonialife.cardeck.BuildConfig.DEBUG) {
+                    io.github.shaonialife.cardeck.audio.voicemic.VoiceMicExperiment
+                        .readProperty()
+                }
         pairingInProgress = true
         lastKeys = null
         pendingSetupInfo = null
@@ -646,6 +652,107 @@ class AirPlayLink(
 
     private val controlEventQueue = java.util.concurrent.LinkedBlockingQueue<org.json.JSONObject>()
 
+    @Volatile
+    internal var voiceMicEnabled = false
+        private set
+
+    @Volatile
+    private var voiceMicTransaction: io.github.shaonialife.cardeck.audio.voicemic.VoiceMicTransaction? = null
+
+    // Per-session ID ownership; contains every observed stream, not just the input probe.
+    private val voiceMicIds =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet<Long>()
+
+    @Volatile private var existingMain100 = false
+
+    internal fun reserveVoiceMicId(): Long? {
+        if (!voiceMicEnabled || sessionPumpHandle == 0L || cancelled || existingMain100) return null
+        repeat(16) {
+            val id = java.security.SecureRandom().nextLong() and Long.MAX_VALUE
+            if (id > 0 && voiceMicIds.add(id)) return id
+        }
+        return null
+    }
+
+    /** Serialized with all other native plans. No Kotlin request/sealing/reader is added. */
+    @Synchronized
+    internal fun setupVoiceMic(
+        tx: io.github.shaonialife.cardeck.audio.voicemic.VoiceMicTransaction,
+        active: () -> Boolean,
+        attempted: () -> Unit,
+    ): Boolean {
+        val h = sessionPumpHandle
+        val sock = socket ?: return false
+        if (!voiceMicEnabled ||
+            h == 0L ||
+            cancelled ||
+            existingMain100 ||
+            !active() ||
+            !voiceMicIds.contains(tx.connectionId) ||
+            voiceMicTransaction != null
+        ) {
+            return false
+        }
+        voiceMicTransaction = tx
+        // Keep the transaction as a tombstone until session close: a late Main100/RECORD
+        // can never become a response for a later media plan.
+        try {
+            synchronized(rtspWriteLock) {
+                if (sessionPumpHandle != h || cancelled || !active()) return false
+                attempted() // Conservatively before entering JNI: even an exception may follow enqueue.
+                NativeBridge.nativeAirplaySetupPlan(h, "[${tx.request()}]".toByteArray(), 1)
+            }
+            log("HUMIC: request-attempted native-plan stream=100 format=134217728 spf=512 localPort=${tx.localPort} (wire unconfirmed)")
+            drainRustOutbound(h, sock.getOutputStream(), "voice-mic")
+            NativeBridge.nativeAirplayMarkPlanModes(h)
+            drainRustOutbound(h, sock.getOutputStream(), "voice-mic")
+            val until = System.nanoTime() + 4_000_000_000L
+            while (System.nanoTime() < until && active() && !cancelled && sessionPumpHandle == h) {
+                if (tx.failure != null) {
+                    log("HUMIC: unsupported-response")
+                    return false
+                }
+                if (tx.accepted && tx.recorded) {
+                    log("HUMIC: request-sent matching-main100-reply=1")
+                    log("HUMIC: setup-accepted recorded=1 (not BMW speech evidence)")
+                    return true
+                }
+                Thread.sleep(10)
+            }
+            log("HUMIC: setup-timeout-or-retired")
+            return false
+        } finally {
+            tx.close()
+        }
+    }
+
+    private fun routePlanEvent(json: org.json.JSONObject) {
+        val type = json.optString("type")
+        if (type != "streamSetup" && type != "recorded") return
+        if (voiceMicEnabled) {
+            if (type == "streamSetup") {
+                json.optString("streamConnectionID").toLongOrNull()?.let { voiceMicIds.add(it) }
+                if (json.optInt("streamType") == 100) {
+                    existingMain100 = true
+                    // Existing normal Main100 plans must finish unmodified; they make
+                    // the probe ineligible. Only a probe's own transaction/tombstone
+                    // diverts Main100 away from the product plan queue.
+                    voiceMicTransaction?.let {
+                        it.offer(json)
+                        return
+                    }
+                }
+            }
+            val tx = voiceMicTransaction
+            if (type == "recorded" && tx != null) {
+                tx.offer(json)
+                return
+            }
+        }
+        controlEventQueue.offer(json)
+    }
+
     /** 屏幕流帧密封消费的会话泵句柄（A4——VideoSender 经它走 Rust 密封态）。 */
     @Volatile
     var sessionPumpHandle: Long = 0L
@@ -656,6 +763,12 @@ class AirPlayLink(
         input: java.io.InputStream,
         output: java.io.OutputStream,
     ) {
+        if (voiceMicEnabled) {
+            voiceMicTransaction?.close()
+            voiceMicTransaction = null
+            voiceMicIds.clear()
+            existingMain100 = false
+        }
         sessionPumpHandle = handle
         log(
             "CTRLPOLL: soTimeout=${ctrlFlush.pollMs}ms iap_flush=${if (ctrlFlush.iapFlush) 1 else 0} " +
@@ -675,7 +788,7 @@ class AirPlayLink(
                         val pending = NativeBridge.nativeAirplayOnBytes(handle, ByteArray(0))
                         if (!pending.isNullOrEmpty()) {
                             runCatching { RustEventJson.parseObject(pending) }.getOrNull()?.let {
-                                if (it.optString("type") == "recorded") controlEventQueue.offer(it)
+                                if (voiceMicEnabled || it.optString("type") == "recorded") routePlanEvent(it)
                             }
                         }
                         continue
@@ -689,7 +802,7 @@ class AirPlayLink(
                     val json = runCatching { RustEventJson.parseObject(event) }.getOrNull()
                     val t = json?.optString("type")
                     if (json != null && (t == "streamSetup" || t == "recorded")) {
-                        controlEventQueue.offer(json)
+                        routePlanEvent(json)
                     } else if (json != null && t == "sdpSetup") {
                         log(
                             "AIRPLAY: SDP 端口 server=${json.optInt("serverPort")} " +
@@ -2257,6 +2370,8 @@ class AirPlayLink(
         planJson: String,
         timeoutMs: Long = 8_000,
     ): PlanResult? {
+        // A possibly sent probe owns its native plan until the global retention fallback.
+        if (voiceMicTransaction != null) return null
         val h = sessionPumpHandle
         val sock = socket ?: return null
         if (h == 0L) return null

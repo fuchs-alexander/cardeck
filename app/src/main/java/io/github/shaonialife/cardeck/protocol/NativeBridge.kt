@@ -485,7 +485,7 @@ object NativeBridge {
         pubkey: ByteArray,
     )
 
-    /** 会话收尾 TEARDOWN（fw: sendTeardownWithStreamDescArray；连接级空体）。 */
+    /** 会话收尾 TEARDOWN（连接级；body = binary plist {}，无 streams；非选择性拆流）。 */
     external fun nativeAirplayTeardown(handle: Long): String?
 
     /** 发 SETPEERS/SETPEERSX（fw: apsession_handlePeerListChangedNotification

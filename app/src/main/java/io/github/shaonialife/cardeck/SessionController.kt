@@ -347,6 +347,7 @@ object SessionController {
 
     private val steeringAssistantLock = Any()
     private var steeringAssistantMusic: io.github.shaonialife.cardeck.input.AssistantMusicPauseScope? = null
+    private var voiceMicExperiment: io.github.shaonialife.cardeck.audio.voicemic.VoiceMicExperiment? = null
 
     internal fun withSteeringAssistantSession(
         guard: () -> Boolean,
@@ -363,6 +364,8 @@ object SessionController {
         synchronized(steeringAssistantLock) {
             if (!guard()) return
             steeringAssistantGeneration.incrementAndGet()
+            voiceMicExperiment?.close()
+            voiceMicExperiment = null
             steeringAssistantMusic?.invalidate()
             steeringAssistantMusic = null
         }
@@ -3212,6 +3215,69 @@ object SessionController {
                         val assistantLinkActive = {
                             assistantSessionActive() && currentClient === client && !client.cancelled && !connectCancelled
                         }
+                        val probeNetwork = wifiConnector?.currentNetwork
+                        val probeFallbackPending =
+                            java.util.concurrent.atomic
+                                .AtomicBoolean(false)
+                        val probeFallbackEnded =
+                            if (client.voiceMicEnabled) java.util.concurrent.CountDownLatch(1) else null
+                        val voiceMic =
+                            if (client.voiceMicEnabled && probeNetwork != null) {
+                                io.github.shaonialife.cardeck.audio.voicemic.VoiceMicExperiment(
+                                    files = context.filesDir,
+                                    session = steeringAssistantGeneration.get(),
+                                    client = client,
+                                    network = probeNetwork,
+                                    active = {
+                                        assistantLinkActive() &&
+                                            wifiConnector?.currentNetwork == probeNetwork &&
+                                            videoSender?.isRunning == true
+                                    },
+                                    presence = { task ->
+                                        if (!assistantLinkActive()) {
+                                            io.github.shaonialife.cardeck.input.AssistantVoicePresence.UNKNOWN
+                                        } else {
+                                            val result = Shell.exec("dumpsys activity activities", 750L)
+                                            val parsed =
+                                                result.output.takeIf { result.ok && assistantLinkActive() }?.let {
+                                                    io.github.shaonialife.cardeck.input.ClaudeAssistantTasks
+                                                        .parse(it, task.uid)
+                                                }
+                                            if (parsed == null) {
+                                                io.github.shaonialife.cardeck.input.AssistantVoicePresence.UNKNOWN
+                                            } else {
+                                                io.github.shaonialife.cardeck.input.ClaudeAssistantTasks
+                                                    .presence(parsed, task)
+                                            }
+                                        }
+                                    },
+                                    fallback = {
+                                        var stopped = false
+                                        withSteeringAssistantSession({
+                                            assistantSessionActive() && currentClient === client
+                                        }) {
+                                            videoSender?.takeIf { it.isRunning }?.let { sender ->
+                                                // Worker has finalized WAV and consumed its fallback lease.
+                                                // stop -> asyncDrain finally -> generation-guarded onEnded:
+                                                // pause audio, enter retention, then native global TEARDOWN/close.
+                                                probeFallbackPending.set(true)
+                                                sender.stop()
+                                                stopped = true
+                                            }
+                                        }
+                                        stopped &&
+                                            probeFallbackEnded?.await(10_000, java.util.concurrent.TimeUnit.MILLISECONDS) == true &&
+                                            client.cancelled &&
+                                            client.sessionPumpHandle == 0L
+                                    },
+                                    log = ::appendLog,
+                                )
+                            } else {
+                                null
+                            }
+                        synchronized(steeringAssistantLock) {
+                            if (assistantLinkActive()) voiceMicExperiment = voiceMic else voiceMic?.close()
+                        }
                         val assistantMusic =
                             io.github.shaonialife.cardeck.input.AssistantMusicAndroid.createScope(
                                 context = context,
@@ -3258,6 +3324,8 @@ object SessionController {
                                 enqueue = { task -> Bg.run("steering-assistant") { task() } },
                                 log = ::appendLog,
                                 music = assistantMusic,
+                                onOwnVoice = { task -> voiceMic?.voiceStarted(task) },
+                                onVoiceAbandon = { voiceMic?.endCurrent() },
                             )
                         client.connectEventChannel(eventsWrite, eventsRead, setup) { command ->
                             when (command["type"]) {
@@ -3572,61 +3640,89 @@ object SessionController {
                                                 .read()
                                                 .ptsOffsetMs,
                                         onEnded = {
-                                            invalidateSteeringAssistant(assistantSessionActive)
-                                            // 会话真实结束：解除静默降噪（客户端恢复探测/重连）
-                                            appendLog(">>> CarPlay 会话结束（推流终止）——恢复蓝牙探测")
-                                            BtSessionGate.sessionActive = false
-                                            // 车机掉线类结束（无用户断开操作）：暗幕/常亮必须一起收掉。
-                                            // 这条路径不经过 retireSession（VirtualLauncher 仍挂着），
-                                            // 漏掉它就会出现「会话早就断了、45s 后手机屏突然变黑」
-                                            // （2026-10-19 用户实测）。
-                                            // （暗幕/常亮收口与休眠移到保留态判定之后：保留态=等重连，手机必须醒着）
-                                            // 保留态判定（2026-11-10）：屏在 + 偏好开 → 虚拟屏不动，
-                                            // 等自动重连后 attach 复用（屏上应用/导航状态连续）。
-                                            // 用户主动终态（手动断开/取消）先消费抑制旗标：
-                                            // stop 的拆卸也走本回调，误进保留态会把标记/计时器
-                                            // 泄漏到下一轮（2026-11-12 日志定谳，见
-                                            // suppressRetentionOnce 注释）。
-                                            val userTornDown = suppressRetentionOnce.compareAndSet(true, false)
-                                            val keepDisplays = !userTornDown && enterDisplayRetention()
-                                            if (PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = keepDisplays)) {
-                                                ScreenDimmer.setSessionActive(false)
-                                                // 车机侧断开：人在车外，让手机直接休眠（面板保持黑），
-                                                // 而不是先点亮再等 60s 超时
-                                                restorePhoneScreen(sleepIfCarSide = true)
+                                            val completeVideoEnd = {
+                                                try {
+                                                    invalidateSteeringAssistant(assistantSessionActive)
+                                                    // 会话真实结束：解除静默降噪（客户端恢复探测/重连）
+                                                    appendLog(">>> CarPlay 会话结束（推流终止）——恢复蓝牙探测")
+                                                    BtSessionGate.sessionActive = false
+                                                    // 车机掉线类结束（无用户断开操作）：暗幕/常亮必须一起收掉。
+                                                    // 这条路径不经过 retireSession（VirtualLauncher 仍挂着），
+                                                    // 漏掉它就会出现「会话早就断了、45s 后手机屏突然变黑」
+                                                    // （2026-10-19 用户实测）。
+                                                    // （暗幕/常亮收口与休眠移到保留态判定之后：保留态=等重连，手机必须醒着）
+                                                    // 保留态判定（2026-11-10）：屏在 + 偏好开 → 虚拟屏不动，
+                                                    // 等自动重连后 attach 复用（屏上应用/导航状态连续）。
+                                                    // 用户主动终态（手动断开/取消）先消费抑制旗标：
+                                                    // stop 的拆卸也走本回调，误进保留态会把标记/计时器
+                                                    // 泄漏到下一轮（2026-11-12 日志定谳，见
+                                                    // suppressRetentionOnce 注释）。
+                                                    val userTornDown = suppressRetentionOnce.compareAndSet(true, false)
+                                                    val keepDisplays = !userTornDown && enterDisplayRetention()
+                                                    if (PhoneScreenPolicy.sleepOnCarSideEnd(retentionActive = keepDisplays)) {
+                                                        ScreenDimmer.setSessionActive(false)
+                                                        // 车机侧断开：人在车外，让手机直接休眠（面板保持黑），
+                                                        // 而不是先点亮再等 60s 超时
+                                                        restorePhoneScreen(sleepIfCarSide = true)
+                                                    } else {
+                                                        // 2026-11-28 8T：立即休眠 → Doze 里 WiFi 重入挂死、BT「车机未就绪」。
+                                                        // 保留期内保持常亮/面板现状，保留期结束再休眠
+                                                        appendLog("SCREEN: 车机侧断开、进入保留态——手机保持唤醒等待重连（保留期结束再休眠）")
+                                                    }
+                                                    if (keepDisplays) {
+                                                        // 保留分支补做 retireSession 才会做的两件收口
+                                                        // （复用路径回连后 retireSession(keep=true) 不碰屏）：
+                                                        // ① 停音频采集——submix 挂着 = 手机媒体持续静音；
+                                                        // ② 关控制通道——keepAlive/事件 socket 已死，挂着无意义。
+                                                        if (releaseAudioRouteSafely("车机侧断开")) {
+                                                            io.github.shaonialife.cardeck.audio.ExitAudioGuard
+                                                                .notePausedForRetention()
+                                                        }
+                                                        currentClient?.cancelled = true
+                                                        currentClient?.close()
+                                                        currentClient = null
+                                                        appendLog("SESSION: 保留分支收口音频/控制通道（虚拟屏不动）")
+                                                        // ⚠ 跳过横屏复原 resetAllAsync：am compat disable 会
+                                                        // 杀名单内应用——保留的意义就是恢复应用状态，杀了等于
+                                                        // 白留（下轮 applyAll 与旧覆盖幂等，无需先复原）。
+                                                    } else if (orientationRestorePending.compareAndSet(true, false)) {
+                                                        appContext?.let { ctx ->
+                                                            AppOrientationCompat.resetAllAsync(ctx, ::appendLog)
+                                                        }
+                                                    }
+                                                    // 非保留态：车机拆链同样立即停采集（先暂停媒体，防扬声器外放——审查 A3）
+                                                    if (!keepDisplays) releaseAudioRouteSafely("车机侧断开")
+                                                    // shell 兜底存的系统网络也要在这里还原：车机拆链是
+                                                    // 最常见的离场方式（熄火），用户未必点「断开」——只挂
+                                                    // disconnect 一端必遗留（2026-10-23 审阅定谳）。下一轮
+                                                    // 若走深度兜底会重新登记，语义自洽。
+                                                    cleanupShellFallbackNetwork()
+                                                } finally {
+                                                    if (probeFallbackPending.get()) {
+                                                        try {
+                                                            // Also close after a non-retained end or an
+                                                            // exceptional audio cleanup. Never seal against
+                                                            // a live VideoSender, and never close a newer client.
+                                                            if (currentClient === client) {
+                                                                client.cancelled = true
+                                                                client.close()
+                                                                currentClient = null
+                                                            }
+                                                        } finally {
+                                                            probeFallbackEnded?.countDown()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (probeFallbackPending.get()) {
+                                                withSteeringAssistantSession({
+                                                    assistantSessionActive() && currentClient === client
+                                                }) { completeVideoEnd() }
                                             } else {
-                                                // 2026-11-28 8T：立即休眠 → Doze 里 WiFi 重入挂死、BT「车机未就绪」。
-                                                // 保留期内保持常亮/面板现状，保留期结束再休眠
-                                                appendLog("SCREEN: 车机侧断开、进入保留态——手机保持唤醒等待重连（保留期结束再休眠）")
+                                                // Preserve the original user-stop/normal EOF path,
+                                                // including consumption of suppressRetentionOnce.
+                                                completeVideoEnd()
                                             }
-                                            if (keepDisplays) {
-                                                // 保留分支补做 retireSession 才会做的两件收口
-                                                // （复用路径回连后 retireSession(keep=true) 不碰屏）：
-                                                // ① 停音频采集——submix 挂着 = 手机媒体持续静音；
-                                                // ② 关控制通道——keepAlive/事件 socket 已死，挂着无意义。
-                                                if (releaseAudioRouteSafely("车机侧断开")) {
-                                                    io.github.shaonialife.cardeck.audio.ExitAudioGuard
-                                                        .notePausedForRetention()
-                                                }
-                                                currentClient?.cancelled = true
-                                                currentClient?.close()
-                                                currentClient = null
-                                                appendLog("SESSION: 保留分支收口音频/控制通道（虚拟屏不动）")
-                                                // ⚠ 跳过横屏复原 resetAllAsync：am compat disable 会
-                                                // 杀名单内应用——保留的意义就是恢复应用状态，杀了等于
-                                                // 白留（下轮 applyAll 与旧覆盖幂等，无需先复原）。
-                                            } else if (orientationRestorePending.compareAndSet(true, false)) {
-                                                appContext?.let { ctx ->
-                                                    AppOrientationCompat.resetAllAsync(ctx, ::appendLog)
-                                                }
-                                            }
-                                            // 非保留态：车机拆链同样立即停采集（先暂停媒体，防扬声器外放——审查 A3）
-                                            if (!keepDisplays) releaseAudioRouteSafely("车机侧断开")
-                                            // shell 兜底存的系统网络也要在这里还原：车机拆链是
-                                            // 最常见的离场方式（熄火），用户未必点「断开」——只挂
-                                            // disconnect 一端必遗留（2026-10-23 审阅定谳）。下一轮
-                                            // 若走深度兜底会重新登记，语义自洽。
-                                            cleanupShellFallbackNetwork()
                                         },
                                     )
                                 // 连接序完成、推流已装配：此后 ACL 断开才按「下车」收摊
