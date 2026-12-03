@@ -86,7 +86,13 @@ Coordinator owns device harness and documentation outside product worktree.
       covering RED/GREEN tests, re-review.
 - [x] Independent whole-branch review plus final verification of all checks;
       attempt full replays and record unsupported HostNative separately.
-- [ ] Stage only product/tests/design/runbook, verify noreply identity, commit
+- [x] Stage only product/tests/design/runbook, verify noreply identity, commit
       with repository hook and push new experiment branch to fork (authorized).
-- [ ] Notify Theme with commit/hash, no-install status, dependencies, expected
+- [x] Notify Theme with commit/hash, no-install status, dependencies, expected
       global reconnect and staged stationary test; update root docs/todo.
+
+Delivery: `dc5e15d` on `origin/exp-voice-mic-wav`, based on `4614dec`.
+632 JVM tests, Spotless/Lint/Standard-Debug/Remote-Kotlin verified; task and
+whole-branch reviews passed after regression fix I1 and safe diagnostics M1.
+Theme notified; **not installed**. Native host replays and BMW speech/codec/
+Main100+102/reconnect acceptance remain open. Research WIP was not staged.
