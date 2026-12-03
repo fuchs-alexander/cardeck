@@ -6,6 +6,116 @@ import org.junit.Test
 
 class SteeringAssistantLaunchSequenceTest {
     @Test
+    fun musicPauseFollowsSnapshotAndFailureNeverRollsBackAfterKeyWasAttempted() {
+        for (keyOk in listOf(true, false)) {
+            val calls = mutableListOf<String>()
+            val dispatcher =
+                SteeringAssistantDispatcher(
+                    enabled = { true },
+                    active = { true },
+                    now = { 0L },
+                    enqueue = { it() },
+                    launch = {
+                        calls.add("launch")
+                        true
+                    },
+                    beforeVoice = {
+                        calls.add("snapshot")
+                        true
+                    },
+                    pauseMusic = { calls.add("pause") },
+                    execute = {
+                        calls.add("key")
+                        keyOk
+                    },
+                    afterVoice = { calls.add("voice") },
+                    abortMusicBeforeKey = { calls.add("rollback") },
+                    abandonMusicAfterKey = { calls.add("abandon") },
+                    log = {},
+                )
+            dispatcher.onCommand(mapOf("type" to "requestSiri", "params" to mapOf("siriAction" to 2)))
+            assertEquals(
+                listOf("launch", "snapshot", "pause", "key", if (keyOk) "voice" else "abandon"),
+                calls,
+            )
+        }
+    }
+
+    @Test
+    fun cancellationDuringPauseWithoutAnyKeyUsesSafeAbortNotUncertainAbandon() {
+        var active = true
+        val calls = mutableListOf<String>()
+        val dispatcher =
+            SteeringAssistantDispatcher(
+                enabled = { true },
+                active = { active },
+                now = { 0L },
+                enqueue = { it() },
+                launch = { true },
+                beforeVoice = { true },
+                pauseMusic = {
+                    calls.add("pause")
+                    active = false
+                },
+                execute = { error("must not key") },
+                afterVoice = { error("must not voice") },
+                abortMusicBeforeKey = { calls.add("rollback") },
+                abandonMusicAfterKey = { calls.add("abandon") },
+                log = {},
+            )
+        dispatcher.onCommand(mapOf("type" to "requestSiri", "params" to mapOf("siriAction" to 2)))
+        assertEquals(listOf("pause", "rollback"), calls)
+    }
+
+    @Test
+    fun displayOrDefaultOwnershipIsRecheckedAfterBlockingMusicPauseBeforeAnyKey() {
+        var ready = true
+        val calls = mutableListOf<String>()
+        val dispatcher =
+            SteeringAssistantDispatcher(
+                enabled = { true },
+                active = { true },
+                now = { 0L },
+                enqueue = { it() },
+                launch = { true },
+                beforeVoice = { true },
+                pauseMusic = {
+                    calls.add("pause")
+                    ready = false
+                },
+                voiceReady = { ready },
+                execute = {
+                    calls.add("key")
+                    true
+                },
+                afterVoice = { calls.add("voice") },
+                abortMusicBeforeKey = { calls.add("abort") },
+                log = {},
+            )
+        dispatcher.onCommand(mapOf("type" to "requestSiri", "params" to mapOf("siriAction" to 2)))
+        assertEquals(listOf("pause", "abort"), calls)
+    }
+
+    @Test
+    fun snapshotExceptionReportsClassAndStageWithoutPrivateExceptionPayload() {
+        val logs = mutableListOf<String>()
+        val dispatcher =
+            SteeringAssistantDispatcher(
+                enabled = { true },
+                active = { true },
+                now = { 0L },
+                enqueue = { it() },
+                launch = { true },
+                execute = { error("must not key") },
+                beforeVoice = { throw java.util.regex.PatternSyntaxException("PRIVATE PAYLOAD", "PRIVATE REGEX", 0) },
+                log = logs::add,
+            )
+        dispatcher.onCommand(mapOf("type" to "requestSiri", "params" to mapOf("siriAction" to 2)))
+        assertTrue(logs.any { it.contains("阶段=任务快照") && it.contains("PatternSyntaxException") })
+        assertTrue(logs.none { it.contains("PRIVATE") })
+    }
+
+    @Test
     fun snapshotPrecedesKeyAndRelayRunsOnlyAfterSuccessfulKey() {
         for (keyOk in listOf(true, false)) {
             val calls = mutableListOf<String>()

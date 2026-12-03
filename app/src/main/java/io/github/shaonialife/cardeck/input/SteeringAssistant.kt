@@ -46,6 +46,10 @@ class SteeringAssistantDispatcher(
     private val log: (String) -> Unit,
     private val beforeVoice: () -> Boolean = { true },
     private val afterVoice: (Long) -> Unit = {},
+    private val pauseMusic: () -> Unit = {},
+    private val abortMusicBeforeKey: () -> Unit = {},
+    private val abandonMusicAfterKey: () -> Unit = {},
+    private val voiceReady: () -> Boolean = { true },
 ) {
     private val policy = SteeringAssistantPolicy()
     private val pending = AtomicBoolean(false)
@@ -67,6 +71,10 @@ class SteeringAssistantDispatcher(
             val queuedAt = now()
             log("ASSIST: 排队时刻=${queuedAt}ms 接收到排队=${queuedAt - receivedAt}ms（单调时钟）")
             enqueue {
+                var stage = "派发"
+                var musicAttempted = false
+                var keyAttempted = false
+                var voiceHandled = false
                 try {
                     val dispatchedAt = now()
                     log(
@@ -76,6 +84,7 @@ class SteeringAssistantDispatcher(
                     if (!enabled() || !active()) {
                         log("ASSIST: 设置或会话已变化，取消待发助手请求")
                     } else {
+                        stage = "启动"
                         val launchStart = now()
                         log("ASSIST: 启动开始=${launchStart}ms（单调时钟，含默认助手解析）")
                         val launched =
@@ -89,14 +98,37 @@ class SteeringAssistantDispatcher(
                             log("ASSIST: 车机启动未成功，取消助手键")
                         } else if (!enabled() || !active()) {
                             log("ASSIST: 启动期间设置或会话已变化，取消助手键")
-                        } else if (!beforeVoice() || !enabled() || !active()) {
+                        } else if (!run {
+                                stage = "任务快照"
+                                beforeVoice()
+                            } ||
+                            !enabled() ||
+                            !active()
+                        ) {
                             log("ASSIST: 助手键前检查失败或会话已变化，取消助手键")
                         } else {
+                            stage = "音乐暂停"
+                            musicAttempted = true
+                            val pauseStart = now()
+                            log("ASSIST: 音乐暂停开始=${pauseStart}ms（单调时钟）")
+                            try {
+                                pauseMusic()
+                            } finally {
+                                val pauseEnd = now()
+                                log("ASSIST: 音乐暂停结束=${pauseEnd}ms 暂停确认耗时=${pauseEnd - pauseStart}ms（单调时钟）")
+                            }
+                            stage = "助手键前复核"
+                            if (!enabled() || !active() || !voiceReady()) {
+                                log("ASSIST: 音乐暂停期间会话或目标归属已变化，未发送助手键")
+                                return@enqueue
+                            }
+                            stage = "助手键"
                             val keyStart = now()
                             var keyFinishedAt = keyStart
                             log("ASSIST: 助手键开始=${keyStart}ms（单调时钟）")
                             val ok =
                                 try {
+                                    keyAttempted = true
                                     execute("input keyevent KEYCODE_ASSIST")
                                 } finally {
                                     val keyEnd = now()
@@ -110,18 +142,30 @@ class SteeringAssistantDispatcher(
                                     "ASSIST: Android 助手键发送失败"
                                 },
                             )
-                            if (ok && enabled() && active()) afterVoice(keyFinishedAt)
+                            if (ok && enabled() && active()) {
+                                stage = "任务迁移"
+                                afterVoice(keyFinishedAt)
+                                voiceHandled = true
+                            }
                         }
                     }
-                } catch (_: Exception) {
-                    log("ASSIST: Android 助手请求执行异常")
+                } catch (error: Exception) {
+                    log("ASSIST: Android 助手请求执行异常 阶段=$stage 异常类型=${error.javaClass.simpleName}")
                 } finally {
-                    pending.set(false)
+                    try {
+                        if (musicAttempted && !voiceHandled) {
+                            if (keyAttempted) abandonMusicAfterKey() else abortMusicBeforeKey()
+                        }
+                    } catch (error: Exception) {
+                        log("ASSIST: 音乐恢复权清理异常 阶段=启动收尾 异常类型=${error.javaClass.simpleName}")
+                    } finally {
+                        pending.set(false)
+                    }
                 }
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             pending.set(false)
-            log("ASSIST: Android 助手请求无法加入后台队列")
+            log("ASSIST: Android 助手请求无法加入后台队列 阶段=入队 异常类型=${error.javaClass.simpleName}")
         }
     }
 }

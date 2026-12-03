@@ -7,6 +7,15 @@ import org.junit.Test
 
 class ClaudeAssistantTaskRelayTest {
     @Test
+    fun localRealDumpFromManualProbePreservesOwnershipChecks() {
+        val source = java.io.File("../../logs/2026-12-02_20-43_8t-assistant-headless/assistant-car-move-before.txt")
+        org.junit.Assume.assumeTrue("local private dump is not checked in", source.isFile)
+        val parsed = ClaudeAssistantTasks.parse(source.readText(), 10189)
+        assertTrue(parsed != null)
+        assertEquals(0, parsed!!.overlays.single { it.id == 348 }.display)
+    }
+
+    @Test
     fun duplicateStructuralTaskIdInvalidatesSnapshotEvenWhenOtherRootIsForeignOrMalformed() {
         val duplicateRoots =
             listOf(
@@ -85,9 +94,47 @@ class ClaudeAssistantTaskRelayTest {
         h.state = dump(task(347))
         assertTrue(h.relay.snapshotBeforeKey())
         h.state = dump(task(348) + task(347))
-        h.relay.moveFreshOverlay(0)
+        val owned = h.relay.moveFreshOverlay(0)
+        assertEquals(AssistantVoiceTask(348, "abc348", "rec348", 10189), owned)
         assertEquals(listOf(348 to 95), h.moves)
         assertTrue(h.logs.any { it.contains("迁移后确认") })
+    }
+
+    @Test
+    fun completeSnapshotPresenceUsesTaskIdentityNotVisibleResumedOverlayList() {
+        val identity = AssistantVoiceTask(348, "abc348", "rec348", 10189)
+        val stopped =
+            task(348)
+                .replace("visible=true", "visible=false")
+                .replace("state=RESUMED", "state=STOPPED")
+                .lineSequence()
+                .filterNot { it.contains("topResumedActivity=") }
+                .joinToString("\n")
+        val full = dump(stopped) + "\nActivityTaskSupervisor state:\n"
+        val snapshot = ClaudeAssistantTasks.parse(full, 10189)!!
+        assertTrue(snapshot.overlays.isEmpty())
+        assertEquals(AssistantVoicePresence.PRESENT, ClaudeAssistantTasks.presence(snapshot, identity))
+        val absent = ClaudeAssistantTasks.parse(dump() + "\nActivityTaskSupervisor state:\n", 10189)!!
+        assertEquals(AssistantVoicePresence.ABSENT, ClaudeAssistantTasks.presence(absent, identity))
+        val replaced = ClaudeAssistantTasks.parse(dump(task(349)) + "\nActivityTaskSupervisor state:\n", 10189)!!
+        assertEquals(AssistantVoicePresence.CHANGED, ClaudeAssistantTasks.presence(replaced, identity))
+        val partial = ClaudeAssistantTasks.parse(dump(), 10189)!!
+        assertEquals(AssistantVoicePresence.UNKNOWN, ClaudeAssistantTasks.presence(partial, identity))
+        val changed = ClaudeAssistantTasks.parse(full.replace("abc348", "new348"), 10189)!!
+        assertEquals(AssistantVoicePresence.CHANGED, ClaudeAssistantTasks.presence(changed, identity))
+        for (mutated in listOf(
+            full.replace("rootOfTask=true", "rootOfTask=false"),
+            full.replace("U=0", "U=9"),
+            full.replace(
+                "mActivityComponent=com.anthropic.claude/.mainactivity.AssistantOverlayActivity",
+                "mActivityComponent=example.other/.Voice",
+            ),
+        )) {
+            assertEquals(
+                AssistantVoicePresence.CHANGED,
+                ClaudeAssistantTasks.presence(ClaudeAssistantTasks.parse(mutated, 10189)!!, identity),
+            )
+        }
     }
 
     @Test

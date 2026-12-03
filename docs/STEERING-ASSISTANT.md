@@ -1,5 +1,12 @@
 # 车机语音键 → Android 默认助手（实验）
 
+## 03.12. 增量（未安装）
+
+ICU 字面 `}` 转义修复与令牌式音乐暂停/恢复分开说明：
+[ASSISTANT-MUSIC-PAUSE.md](ASSISTANT-MUSIC-PAUSE.md)。
+前者由 macOS ICU 直接 RED→GREEN 复现；后者是独立 RAM owner，不复用包名/全局续播。
+异常诊断现含阶段/Exception 类名，不含私有 payload。两项均待独立 review 和设备验收。
+
 ## 安装/发布硬门禁
 
 **不得单独交付或安装此补丁。必须与 `fix-event-reader-bad-json` 一起集成并验证后交付。**
@@ -156,7 +163,7 @@ alias 自身的 exported 属性也覆盖；测试夹具使用真实 PM ActivityI
 再改读取默认值为 true，仍验证显式保存 false 后为关；
 日志 `assistant-default-on-red.log`。
 
-本地检查：437 个 quick JVM 测试通过（0 失败/跳过），Spotless、
+03.12. 本地检查：459 个 quick JVM 测试通过（0 失败/跳过），Spotless、
 `lintStandardDebug`（0 错误、124 警告）、`assembleStandardDebug`、
 `compileRemoteDebugKotlin` 通过。Native replay 未运行（本补丁不改 Native 协议）。
 TDD 的 RED/GREEN 日志位于本机临时目录 `opencode/assistant-*.log`。

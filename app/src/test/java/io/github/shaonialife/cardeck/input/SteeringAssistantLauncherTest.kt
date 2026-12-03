@@ -174,6 +174,59 @@ class SteeringAssistantLauncherTest {
         val fixture = javaClass.getResource("/assistant/claude-overlay.txt")!!.readText()
         var state = "ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)\nDisplay #0 (activities from top to bottom):\n"
         val calls = mutableListOf<String>()
+        var playback = AssistantMusicPlayback.PLAYING
+        var onState: ((AssistantMusicState?) -> Unit)? = null
+        val player =
+            object : AssistantMusicController {
+                override val token: Any = "exact-music-token"
+                override val packageName = "example.music"
+
+                override fun state() = AssistantMusicState(token, true, playback)
+
+                override fun observe(listener: (AssistantMusicState?) -> Unit): AutoCloseable {
+                    onState = listener
+                    return AutoCloseable { onState = null }
+                }
+
+                override fun pause() {
+                    calls.add("pause")
+                    playback = AssistantMusicPlayback.PAUSED
+                    onState?.invoke(state())
+                }
+
+                override fun play() {
+                    error("must not resume before own task ends")
+                }
+            }
+        var poll: (() -> Boolean)? = null
+        var owned: AssistantVoiceTask? = null
+        val music =
+            AssistantMusicPauseScope(
+                ownerFactory = {
+                    AssistantMusicPauseOwner(
+                        sessions = { listOf(player) },
+                        active = { true },
+                        route = { "route" },
+                        inCall = { false },
+                        userVersion = { 0L },
+                        commit = { _, _, action ->
+                            action()
+                            true
+                        },
+                        now = { 0L },
+                        sleep = {},
+                        log = {},
+                    )
+                },
+                presence = {
+                    owned = it
+                    AssistantVoicePresence.PRESENT
+                },
+                schedule = { work, _ ->
+                    poll = work
+                    AutoCloseable {}
+                },
+            )
         val dispatcher =
             SteeringAssistantCarFlow.create(
                 context,
@@ -201,12 +254,14 @@ class SteeringAssistantLauncherTest {
                     true
                 },
                 display = { 95 },
+                music = music,
             )
         dispatcher.onCommand(mapOf("type" to "requestSiri", "params" to mapOf("siriAction" to 2)))
         assertEquals(
             listOf(
                 "launch",
                 "dumpsys activity activities",
+                "pause",
                 "input keyevent KEYCODE_ASSIST",
                 "dumpsys activity activities",
                 "dumpsys activity activities",
@@ -215,6 +270,13 @@ class SteeringAssistantLauncherTest {
             ),
             calls,
         )
+        try {
+            assertTrue(poll!!.invoke())
+            assertEquals(348, owned?.id)
+            assertEquals(10189, owned?.uid)
+        } finally {
+            music.invalidate()
+        }
     }
 
     @Test
